@@ -254,16 +254,30 @@ public class WpfTerminal : Border, ITerminalSurface, ISearchTarget
         BellMode = settings.BeepMode;
         BellSoundFile = settings.BeepFileName;
         _view.CopyOnSelect = settings.CopyOnSelection;
+        ApplyTerminalColors(settings, redraw: false);
+        _view.BackgroundAlpha = WindowChromeRules.OpacityToAlpha(settings.TerminalOpacityPercent);
+        SetFont(font);
+        _panel.ScrollBarVisibility = settings.VerticalScrollbarMode == GlobalSettings.ScrollbarMode.Hide ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>
+    /// Applies the colours of a colour scheme (background, default and bold text and the 16-colour palette) and redraws the
+    /// terminal. Used by the settings window to preview a colour scheme without closing it; the rest of the settings stay as they are.
+    /// </summary>
+    internal void ApplyTerminalColors(GlobalSettings settings)
+    {
+        ApplyTerminalColors(settings, redraw: true);
+    }
+
+    private void ApplyTerminalColors(GlobalSettings settings, bool redraw)
+    {
         TerminalColorScheme scheme = _view.ColorScheme;
         TerminalColorScheme defaults = new TerminalColorScheme();
         // A colour with no alpha is one that was never set: the default of the terminal (as the text colour has always worked).
         scheme.DefaultForeground = OpaqueOr(settings.DefaultTextColor, defaults.DefaultForeground);
         scheme.DefaultBackground = OpaqueOr(settings.TerminalBackgroundColor, defaults.DefaultBackground);
         scheme.BoldDefaultForeground = OpaqueOr(settings.DefaultBoldTextColor, defaults.BoldDefaultForeground);
-        _view.BackgroundAlpha = WindowChromeRules.OpacityToAlpha(settings.TerminalOpacityPercent);
-        SetPalette(settings.PaletteOverride ?? ConsolePalette.PuTTY, redraw: false);
-        SetFont(font);
-        _panel.ScrollBarVisibility = settings.VerticalScrollbarMode == GlobalSettings.ScrollbarMode.Hide ? Visibility.Collapsed : Visibility.Visible;
+        SetPalette(settings.PaletteOverride ?? ConsolePalette.PuTTY, redraw: redraw);
     }
 
     private static RgbColor OpaqueOr(RgbColor color, RgbColor fallback)

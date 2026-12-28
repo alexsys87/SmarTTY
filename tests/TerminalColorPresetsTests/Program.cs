@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using SmarTTY.TextEditing;
 using SmarTTY.Utilities;
@@ -115,6 +116,55 @@ internal static class Program
         Equal(WindowChromeRules.OpacityToAlpha(0), WindowChromeRules.OpacityToAlpha(30), "below 30 % is 30 %");
     }
 
+    private static string FindRepositoryRoot()
+    {
+        string root = AppContext.BaseDirectory;
+        while (root != null && !File.Exists(Path.Combine(root, "SmarTTY.csproj")))
+        {
+            root = Path.GetDirectoryName(root);
+        }
+        return root;
+    }
+
+    // The Apply button of the terminal colour scheme previews the colours on the open SSH terminals while the settings window stays open;
+    // OK keeps them and Cancel restores the previous colours.
+    private static void CheckPreviewWiring()
+    {
+        string root = FindRepositoryRoot();
+        if (root == null)
+        {
+            Console.WriteLine("SKIP: repository root not found, the colour scheme preview wiring is not checked");
+            return;
+        }
+        string settingsWindow = File.ReadAllText(Path.Combine(root, "GUI", "GlobalSettingsWindow.xaml.cs"));
+        Check(settingsWindow.Contains("_PreviewTerminalColors(_ClonedSettings)"),
+            "Apply of the terminal colour scheme previews the cloned colours on the open terminals");
+        Check(settingsWindow.Contains("_PreviewTerminalColors?.Invoke(_OriginalSettings)") && settingsWindow.Contains("!_SettingsCommitted"),
+            "Cancel or closing the settings window restores the previous terminal colours");
+        string controller = File.ReadAllText(Path.Combine(root, "GUI", "Backend", "MainWindowController.cs"));
+        Check(controller.Contains("new GlobalSettingsWindow(_Controller.Settings, _Controller.PreviewTerminalColors)")
+            && controller.Contains("internal void PreviewTerminalColors(GlobalSettings previewSettings)"),
+            "the main window controller gives the settings window the live terminal colour preview");
+        string terminal = File.ReadAllText(Path.Combine(root, "GUI", "TerminalView", "WpfTerminal.cs"));
+        Check(terminal.Contains("internal void ApplyTerminalColors(GlobalSettings settings)")
+            && terminal.Contains("scheme.DefaultBackground = OpaqueOr(settings.TerminalBackgroundColor"),
+            "WpfTerminal applies a colour scheme (including the background) and redraws");
+
+        string settingsXaml = File.ReadAllText(Path.Combine(root, "GUI", "GlobalSettingsWindow.xaml"));
+        Check(settingsXaml.Contains("<local:TerminalColorSwatchConverter x:Key=\"TerminalColorSwatchConverter\" />"),
+            "the settings window registers the terminal colour swatch converter");
+        Check(settingsXaml.Contains("Text=\"Aa\"")
+            && settingsXaml.Contains("ConverterParameter=Background")
+            && settingsXaml.Contains("ConverterParameter=Foreground")
+            && settingsXaml.Contains("ConverterParameter=BoldForeground"),
+            "the terminal colour scheme list shows an Aa swatch with the background, text and bold text colours of each scheme");
+        string converterPath = Path.Combine(root, "GUI", "TerminalColorSwatchConverter.cs");
+        string converter = File.Exists(converterPath) ? File.ReadAllText(converterPath) : "";
+        Check(converter.Contains("value is TerminalColorPreset preset") && converter.Contains("preset.Background")
+            && converter.Contains("preset.Foreground") && converter.Contains("preset.BoldForeground"),
+            "the terminal colour swatch converter takes the colours of the scheme");
+    }
+
     private static int Main()
     {
         try
@@ -125,6 +175,7 @@ internal static class Program
             CheckDefaultIsUnchanged();
             CheckPaletteXml();
             CheckOpacity();
+            CheckPreviewWiring();
         }
         catch (Exception exception)
         {

@@ -8,6 +8,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Markup;
+using SmarTTY.GUI.Styles;
 using VisualTTY;
 using VisualTTY.DeviceTerminal;
 using Binding = System.Windows.Data.Binding;
@@ -20,6 +21,16 @@ public partial class GlobalSettingsWindow : Window, INotifyPropertyChanged, ICom
 
     private GlobalSettings _ClonedSettings;
 
+    // The theme that was applied before the Apply button previewed another one, so Cancel or closing the window can restore it.
+    private ThemeChoice _ThemeBeforePreview;
+
+    private bool _ThemePreviewed;
+
+    private bool _SettingsCommitted;
+
+    private readonly Action<GlobalSettings> _PreviewTerminalColors;
+
+    private bool _TerminalColorsPreviewed;
 
     private bool _Initialized;
 
@@ -35,7 +46,7 @@ public partial class GlobalSettingsWindow : Window, INotifyPropertyChanged, ICom
 
     public event PropertyChangedEventHandler PropertyChanged;
 
-    public GlobalSettingsWindow(GlobalSettings settings)
+    public GlobalSettingsWindow(GlobalSettings settings, Action<GlobalSettings> previewTerminalColors = null)
     {
         // A theme file added to the Themes folder since the program started is offered at once.
         ThemeLibrary.Reload();
@@ -43,7 +54,9 @@ public partial class GlobalSettingsWindow : Window, INotifyPropertyChanged, ICom
         // The window keeps one height for every tab (it no longer sizes itself to the current tab), so cap it to
         // the screen: a shorter display would otherwise push the OK/Cancel buttons off the bottom.
         MaxHeight = SystemParameters.WorkArea.Height;
+        _PreviewTerminalColors = previewTerminalColors;
         _OriginalSettings = settings;
+        _ThemeBeforePreview = ThemeManager.Current ?? settings.ThemeChoice;
         this.DataContext = (_ClonedSettings = settings.Clone());
         if (settings.LargeBlockCutoffPoint == 0)
         {
@@ -112,7 +125,31 @@ public partial class GlobalSettingsWindow : Window, INotifyPropertyChanged, ICom
     protected override void OnClosed(EventArgs e)
     {
         _VcxsrvSetupCancellation.Cancel();
+        // A preview made with Apply is kept only when the window was closed with OK (or a successful import);
+        // Cancel, the title-bar close button and Esc bring the previous theme and terminal colours back.
+        if (!_SettingsCommitted)
+        {
+            if (_TerminalColorsPreviewed)
+            {
+                _PreviewTerminalColors?.Invoke(_OriginalSettings);
+            }
+            if (_ThemePreviewed && _ThemeBeforePreview != null)
+            {
+                ThemeManager.Apply(_ThemeBeforePreview);
+            }
+        }
         base.OnClosed(e);
+    }
+
+    private void ApplyTheme_Click(object sender, RoutedEventArgs e)
+    {
+        ThemeChoice theme = _ClonedSettings.ThemeChoice;
+        if (theme == null)
+        {
+            return;
+        }
+        ThemeManager.Apply(theme);
+        _ThemePreviewed = true;
     }
 
     private void ExportSettings_Click(object sender, RoutedEventArgs e)
@@ -128,12 +165,14 @@ public partial class GlobalSettingsWindow : Window, INotifyPropertyChanged, ICom
             // Apply the imported values to the running settings object; otherwise the next
             // Save() of the old in-memory values would overwrite what was just imported.
             GlobalSettings.Load().CopyValuesTo(_OriginalSettings);
+            _SettingsCommitted = true;
             this.DialogResult = true;
         }
     }
 
     private void OK_Click(object sender, RoutedEventArgs e)
     {
+        _SettingsCommitted = true;
         this.DialogResult = true;
         _ClonedSettings.CopyValuesTo(_OriginalSettings);
     }
@@ -305,6 +344,11 @@ public partial class GlobalSettingsWindow : Window, INotifyPropertyChanged, ICom
         foreach (Border border in new[] { brdBackgroundColor, brdTextColor, brdBoldTextColor })
         {
             border.GetBindingExpression(Border.BackgroundProperty)?.UpdateTarget();
+        }
+        if (_PreviewTerminalColors != null)
+        {
+            _PreviewTerminalColors(_ClonedSettings);
+            _TerminalColorsPreviewed = true;
         }
     }
 

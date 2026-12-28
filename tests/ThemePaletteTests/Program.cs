@@ -175,6 +175,11 @@ internal static class Program
             string settingsXaml = File.ReadAllText(Path.Combine(root, "GUI", "GlobalSettingsWindow.xaml"));
             Check(settingsXaml.Contains("ItemsSource=\"{Binding Path=AvailableThemes}\"") && settingsXaml.Contains("SelectedItem=\"{Binding ThemeChoice}\""),
                 "the settings window offers the themes through AvailableThemes and ThemeChoice");
+            Check(settingsXaml.Contains("Click=\"ApplyTheme_Click\"") && settingsXaml.Contains("Content=\"Apply\""),
+                "the settings window has an Apply button for the application theme");
+            string settingsCode = File.ReadAllText(Path.Combine(root, "GUI", "GlobalSettingsWindow.xaml.cs"));
+            Check(settingsCode.Contains("ThemeManager.Apply(theme)") && settingsCode.Contains("ThemeManager.Apply(_ThemeBeforePreview)"),
+                "Apply previews the chosen theme without closing the window and Cancel restores the previous theme");
 
             // The enum has no explicit values, so their order is the order the picker shows; the first is the default.
             Check((int)SmarTTYTheme.Dark == 0, "Dark is the first theme, the default of a fresh settings file");

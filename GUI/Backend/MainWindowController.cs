@@ -728,7 +728,7 @@ public class MainWindowController : INotifyPropertyChanged
 
         internal void Settings()
         {
-            GlobalSettingsWindow globalSettingsWindow = new GlobalSettingsWindow(_Controller.Settings);
+            GlobalSettingsWindow globalSettingsWindow = new GlobalSettingsWindow(_Controller.Settings, _Controller.PreviewTerminalColors);
             globalSettingsWindow.Owner = (Window)_Controller._Window;
             if (globalSettingsWindow.ShowDialog() != true)
             {
@@ -2246,6 +2246,28 @@ public class MainWindowController : INotifyPropertyChanged
         ThemeManager.Apply(Settings);
         // The see-through background of the terminals: the window and its tabs (each terminal draws its own with that alpha).
         TerminalBackdrop.Apply(_Window as Window, Settings.TerminalOpacityPercent, Settings.TerminalBlurBehind);
+    }
+
+    /// <summary>
+    /// Applies the terminal colours of a colour scheme to the SSH terminal tabs of this window now (the settings window's
+    /// Apply preview); the saved settings and the rest of the terminal settings are not touched.
+    /// </summary>
+    internal void PreviewTerminalColors(GlobalSettings previewSettings)
+    {
+        if (previewSettings == null)
+        {
+            return;
+        }
+        foreach (SessionWrapper session in AllSessions)
+        {
+            foreach (ITabContext tab in session.Tabs)
+            {
+                if (tab is NormalTabContext { Terminal: WpfTerminal terminal } && !terminal.IsDisposed)
+                {
+                    terminal.ApplyTerminalColors(previewSettings);
+                }
+            }
+        }
     }
 
     private void CloseActivePage()

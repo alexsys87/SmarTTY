@@ -26,6 +26,7 @@
           </coll:ArrayList>
           <local:EnumValueFetcher x:Key="EnumValueFetcher" />
           <local:ThemeSwatchConverter x:Key="ThemeSwatchConverter" />
+          <local:TerminalColorSwatchConverter x:Key="TerminalColorSwatchConverter" />
           <local:ColorWrapperConverter x:Key="ColorWrapperConverter" />
           <Style x:Key="TrueFalseListBox" TargetType="{x:Type ListBox}" BasedOn="{StaticResource LightHorizontalListBox}">
             <Setter Property="ItemTemplate">
@@ -370,21 +371,24 @@
               <ListBox Grid.Column="1" Grid.Row="3" Style="{StaticResource EnumListBox}" ItemsSource="{Binding Path=SessionHeaderOrientation, Converter={StaticResource EnumValueFetcher}}" SelectedItem="{Binding SessionHeaderOrientation}" />
               <TextBlock Text="Application theme:" Grid.Row="4" />
               <!-- The themes are chosen from a drop-down list: the built-in ones and those from the Themes folder next to the program. Each entry shows its colours (window, text and accent) beside the name. -->
-              <ComboBox Grid.Column="1" Grid.Row="4" HorizontalAlignment="Left" MinWidth="240" MaxDropDownHeight="360" ItemsSource="{Binding Path=AvailableThemes}" SelectedItem="{Binding ThemeChoice}">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate>
-                    <StackPanel Orientation="Horizontal" ToolTip="{Binding ToolTip}">
-                      <Border Width="42" Height="18" Margin="0 0 10 0" VerticalAlignment="Center" CornerRadius="3" BorderThickness="1" SnapsToDevicePixels="True" BorderBrush="{DynamicResource Theme.BorderStrong}" Background="{Binding Converter={StaticResource ThemeSwatchConverter}, ConverterParameter=Theme.WindowBackground}">
-                        <Grid>
-                          <TextBlock Text="Aa" Margin="6 0 0 0" HorizontalAlignment="Left" VerticalAlignment="Center" FontSize="10" FontWeight="SemiBold" Foreground="{Binding Converter={StaticResource ThemeSwatchConverter}, ConverterParameter=Theme.Text}" />
-                          <Rectangle Width="8" Height="8" Margin="0 0 6 0" HorizontalAlignment="Right" VerticalAlignment="Center" RadiusX="2" RadiusY="2" Fill="{Binding Converter={StaticResource ThemeSwatchConverter}, ConverterParameter=Theme.Accent}" />
-                        </Grid>
-                      </Border>
-                      <TextBlock VerticalAlignment="Center" Text="{Binding Name}" />
-                    </StackPanel>
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
+              <StackPanel Grid.Column="1" Grid.Row="4" Orientation="Horizontal" Margin="0 2 0 2">
+                <ComboBox MinWidth="240" MaxDropDownHeight="360" VerticalAlignment="Center" ItemsSource="{Binding Path=AvailableThemes}" SelectedItem="{Binding ThemeChoice}">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate>
+                      <StackPanel Orientation="Horizontal" ToolTip="{Binding ToolTip}">
+                        <Border Width="42" Height="18" Margin="0 0 10 0" VerticalAlignment="Center" CornerRadius="3" BorderThickness="1" SnapsToDevicePixels="True" BorderBrush="{DynamicResource Theme.BorderStrong}" Background="{Binding Converter={StaticResource ThemeSwatchConverter}, ConverterParameter=Theme.WindowBackground}">
+                          <Grid>
+                            <TextBlock Text="Aa" Margin="6 0 0 0" HorizontalAlignment="Left" VerticalAlignment="Center" FontSize="10" FontWeight="SemiBold" Foreground="{Binding Converter={StaticResource ThemeSwatchConverter}, ConverterParameter=Theme.Text}" />
+                            <Rectangle Width="8" Height="8" Margin="0 0 6 0" HorizontalAlignment="Right" VerticalAlignment="Center" RadiusX="2" RadiusY="2" Fill="{Binding Converter={StaticResource ThemeSwatchConverter}, ConverterParameter=Theme.Accent}" />
+                          </Grid>
+                        </Border>
+                        <TextBlock VerticalAlignment="Center" Text="{Binding Name}" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+                <Button Margin="5 0 0 0" Padding="8 1" VerticalAlignment="Center" Content="Apply" ToolTip="Applies the chosen theme to all open windows now without closing this window; OK keeps it, Cancel restores the previous theme" Click="ApplyTheme_Click" />
+              </StackPanel>
             </Grid>
           </GroupBox>
           <GroupBox Header="Other Settings">
@@ -450,7 +454,21 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="Terminal color scheme:" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="0 2 0 2">
-                  <ComboBox Name="cbColorScheme" MinWidth="200" VerticalAlignment="Center" ToolTip="A color scheme of a popular terminal: the background, the text colors and the palette" />
+                  <ComboBox Name="cbColorScheme" MinWidth="200" VerticalAlignment="Center" ToolTip="A color scheme of a popular terminal: the background, the text colors and the palette">
+                    <ComboBox.ItemTemplate>
+                      <DataTemplate>
+                        <StackPanel Orientation="Horizontal" ToolTip="{Binding Name}">
+                          <Border Width="42" Height="18" Margin="0 0 10 0" VerticalAlignment="Center" CornerRadius="3" BorderThickness="1" SnapsToDevicePixels="True" BorderBrush="{DynamicResource Theme.BorderStrong}" Background="{Binding Converter={StaticResource TerminalColorSwatchConverter}, ConverterParameter=Background}">
+                            <Grid>
+                              <TextBlock Text="Aa" Margin="6 0 0 0" HorizontalAlignment="Left" VerticalAlignment="Center" FontSize="10" FontWeight="SemiBold" Foreground="{Binding Converter={StaticResource TerminalColorSwatchConverter}, ConverterParameter=Foreground}" />
+                              <Rectangle Width="8" Height="8" Margin="0 0 6 0" HorizontalAlignment="Right" VerticalAlignment="Center" RadiusX="2" RadiusY="2" Fill="{Binding Converter={StaticResource TerminalColorSwatchConverter}, ConverterParameter=BoldForeground}" />
+                            </Grid>
+                          </Border>
+                          <TextBlock VerticalAlignment="Center" Text="{Binding Name}" />
+                        </StackPanel>
+                      </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                  </ComboBox>
                   <Button Margin="5 0 0 0" Padding="8 1" VerticalAlignment="Center" Content="Apply" ToolTip="Sets the background, the text colors and the palette of the chosen scheme" Click="ApplyColorScheme_Click" />
                 </StackPanel>
                 <TextBlock Text="Background color:" Grid.Row="1" />
