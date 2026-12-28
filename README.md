@@ -20,6 +20,7 @@
 - **Обслуживание сервера:** резервные копии и восстановление (tar.gz, flash/MTD), память и регистры (devmem), менеджер пакетов, локальный репозиторий OpenWrt, диспетчер процессов, быстрые команды и скрипты.
 - **COM и TCP:** текстовый и HEX-режимы, XMODEM/YMODEM/ZMODEM/Kermit, gzip + base64, логи, линии COM-порта, автопереподключение.
 - **Оформление и настройки:** 15 тем и свои темы, цветовые схемы терминала, прозрачный фон, масштабирование под DPI, vector-значки, portable-режим, запуск из командной строки.
+- **AI-агенты (MCP):** локальный MCP-сервер по кнопке в настройках (**выключен по умолчанию**): агент видит открытые терминалы, читает экран и прокрутку, вводит текст и клавиши и выполняет ограниченные команды `run_command`; все действия видны в терминале, а в строке состояния показывается активность AI и есть кнопка **Stop AI**. Запуск моста: `SmarTTY.exe --mcp-bridge` (см. [docs/mcp.md](docs/mcp.md)).
 
 ## Быстрый старт
 
@@ -50,6 +51,7 @@ dotnet build SmarTTY.csproj -c Release
 | 8 | COM и TCP: [COM / UART](docs/com-tcp.md#com--uart), [TCP](docs/com-tcp.md#tcp), [Telnet](docs/com-tcp.md#telnet), [Netconsole](docs/com-tcp.md#netconsole-udp), [локальная консоль](docs/com-tcp.md#локальная-консоль), [ввод, HEX и файлы](docs/com-tcp.md#ввод-hex-и-файлы) | [docs/com-tcp.md](docs/com-tcp.md) |
 | 9–10 | [Настройки и горячие клавиши](docs/settings.md#9-настройки-и-горячие-клавиши), [хранение настроек и portable-режим](docs/settings.md#10-хранение-настроек-и-portable-режим) | [docs/settings.md](docs/settings.md) |
 | 11 | Командная строка | [docs/command-line.md](docs/command-line.md) |
+| — | AI-агенты и MCP: включение, запуск моста, инструменты и ограничения | [docs/mcp.md](docs/mcp.md) |
 | 12 | Решение типичных проблем | [docs/troubleshooting.md](docs/troubleshooting.md) |
 | — | Ограничения текущей реализации | [docs/limitations.md](docs/limitations.md) |
 

@@ -15,3 +15,4 @@
 - [Обслуживание сервера](features-maintenance.md)
 - [COM и TCP](features-com-tcp.md)
 - [Настройка и запуск](features-settings.md)
+- [AI-агенты и MCP](mcp.md)
