@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace SmarTTY.Ssh
 {
@@ -217,7 +218,15 @@ namespace SmarTTY.Ssh
         /// <summary>Files that exist but cannot be read (no permission).</summary>
         public readonly HashSet<string> Unreadable = new HashSet<string>();
 
+        /// <summary>Modes (octal text) of paths used by the StrictModes checks; unset entries get a default (600 for files, 755 for directories).</summary>
+        public readonly Dictionary<string, string> Modes = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        /// <summary>Owner user ids of paths used by the StrictModes checks; unset entries are owned by root (0).</summary>
+        public readonly Dictionary<string, int> Owners = new Dictionary<string, int>(StringComparer.Ordinal);
+
         public string Home = "/root";
+
+        public string UserName = "root";
 
         public bool IsDropbearRoot;
 
@@ -266,6 +275,16 @@ namespace SmarTTY.Ssh
             {
                 return new List<string> { IsDropbearRoot ? "0" : "1000" };
             }
+            if (command == "id -un")
+            {
+                return new List<string> { UserName };
+            }
+            if (command.StartsWith("ls -1d "))
+            {
+                Regex matcher = GlobToRegex(command.Substring(7));
+                List<string> matches = Files.Keys.Where(path => matcher.IsMatch(path)).OrderBy(path => path, StringComparer.Ordinal).ToList();
+                return matches.Count == 0 ? null : matches;
+            }
             if (command == "test -d /etc/dropbear")
             {
                 return IsDropbearRoot ? new List<string>() : null;
@@ -294,9 +313,48 @@ namespace SmarTTY.Ssh
                 Files[paths[1]] = moved;
                 return new List<string>();
             }
+            if (command.StartsWith("stat -c '%a %u' "))
+            {
+                string statPath = UnquoteSingle(command.Substring("stat -c '%a %u' ".Length));
+                string mode = GetCurrentMode(statPath);
+                if (mode == null)
+                {
+                    return null;
+                }
+                int owner = Owners.TryGetValue(statPath, out int ownerId) ? ownerId : 0;
+                return new List<string> { mode + " " + owner };
+            }
             if (command.StartsWith("chmod "))
             {
-                return FailChmod ? null : new List<string>();
+                if (FailChmod)
+                {
+                    return null;
+                }
+                int firstQuote = command.IndexOf('\'');
+                int lastQuote = command.LastIndexOf('\'');
+                if (firstQuote > 6 && lastQuote > firstQuote)
+                {
+                    string modeSpec = command.Substring(6, firstQuote - 6).Trim();
+                    string chmodPath = command.Substring(firstQuote + 1, lastQuote - firstQuote - 1);
+                    string currentMode = GetCurrentMode(chmodPath) ?? "0";
+                    int mode = Convert.ToInt32(currentMode, 8);
+                    if (modeSpec == "go-w")
+                    {
+                        mode &= ~0x12;
+                    }
+                    else
+                    {
+                        try
+                        {
+                            mode = Convert.ToInt32(modeSpec, 8);
+                        }
+                        catch (FormatException)
+                        {
+                        }
+                    }
+                    Modes[chmodPath] = Convert.ToString(mode, 8);
+                }
+                return new List<string>();
             }
             if (command.StartsWith("sh -c ") && command.Contains("truncate -s"))
             {
@@ -320,6 +378,123 @@ namespace SmarTTY.Ssh
                 return lines;
             }
             throw new InvalidOperationException("Unexpected command: " + command);
+        }
+
+        // A shell-quoted glob (as AuthorizedKeysFile.QuoteGlobPattern writes it) as a regular expression over a path.
+        private static Regex GlobToRegex(string shellPattern)
+        {
+            StringBuilder regex = new StringBuilder("^");
+            bool quoted = false;
+            for (int i = 0; i < shellPattern.Length; i++)
+            {
+                char c = shellPattern[i];
+                if (quoted)
+                {
+                    if (c == '\'')
+                    {
+                        quoted = false;
+                    }
+                    else
+                    {
+                        regex.Append(Regex.Escape(c.ToString()));
+                    }
+                    continue;
+                }
+                if (c == '\'')
+                {
+                    quoted = true;
+                }
+                else if (c == '\\' && i + 1 < shellPattern.Length)
+                {
+                    i++;
+                    regex.Append(Regex.Escape(shellPattern[i].ToString()));
+                }
+                else if (c == '*')
+                {
+                    regex.Append("[^/]*");
+                }
+                else if (c == '?')
+                {
+                    regex.Append("[^/]");
+                }
+                else if (c == '[')
+                {
+                    int close = shellPattern.IndexOf(']', i + 1);
+                    if (close > i + 1)
+                    {
+                        regex.Append(shellPattern, i, close - i + 1);
+                        i = close;
+                    }
+                    else
+                    {
+                        regex.Append("\\[");
+                    }
+                }
+                else
+                {
+                    regex.Append(Regex.Escape(c.ToString()));
+                }
+            }
+            regex.Append('$');
+            return new Regex(regex.ToString(), RegexOptions.CultureInvariant);
+        }
+
+        private static string UnquoteSingle(string text)
+        {
+            string trimmed = text.Trim();
+            return trimmed.Length >= 2 && trimmed[0] == '\'' && trimmed[trimmed.Length - 1] == '\''
+                ? trimmed.Substring(1, trimmed.Length - 2)
+                : trimmed;
+        }
+
+        /// <summary>
+        /// True when OpenSSH with StrictModes yes would reject a key file because it or one of its parent directories is
+        /// writable by group or others.
+        /// </summary>
+        public bool StrictModesRejects(string keyFilePath)
+        {
+            string current = keyFilePath;
+            while (!string.IsNullOrEmpty(current))
+            {
+                string mode = GetCurrentMode(current);
+                if (mode != null && (Convert.ToInt32(mode, 8) & 0x12) != 0)
+                {
+                    return true;
+                }
+                if (current == "/")
+                {
+                    break;
+                }
+                int slash = current.LastIndexOf('/');
+                if (slash < 0)
+                {
+                    break;
+                }
+                current = slash == 0 ? "/" : current.Substring(0, slash);
+            }
+            return false;
+        }
+
+        private string GetCurrentMode(string path)
+        {
+            if (Modes.TryGetValue(path, out string mode))
+            {
+                return mode;
+            }
+            if (path == "/")
+            {
+                return "755";
+            }
+            if (Files.ContainsKey(path))
+            {
+                return "600";
+            }
+            string prefix = path.EndsWith("/", StringComparison.Ordinal) ? path : path + "/";
+            if (Files.Keys.Any(existing => existing.StartsWith(prefix, StringComparison.Ordinal)))
+            {
+                return "755";
+            }
+            return null;
         }
 
         // The path is the first quoted word after the script; the file of the stand-in is run through a real shell on a copy.

@@ -93,6 +93,75 @@ internal static class Program
         Check(AuthorizedKeysFile.PickHomeDirectory(new[] { "no path here" }) == null, "home: nothing that looks like a path");
         Check(AuthorizedKeysFile.PickHomeDirectory(null) == null, "home: null input");
 
+        // sshd_config: directives, AuthorizedKeysFile and its tokens.
+        Check(!AuthorizedKeysFile.TryParseDirective("", out _, out _)
+            && !AuthorizedKeysFile.TryParseDirective("   # AuthorizedKeysFile /etc/ssh/authorized_keys", out _, out _),
+            "sshd_config: blank and comment lines have no directive");
+        Check(AuthorizedKeysFile.TryParseDirective("AuthorizedKeysFile /etc/ssh/authorized_keys /etc/ssh/keys2 # trailing", out string configKeyword, out List<string> configArgs)
+            && configKeyword == "AuthorizedKeysFile" && configArgs.SequenceEqual(new[] { "/etc/ssh/authorized_keys", "/etc/ssh/keys2" }),
+            "sshd_config: keyword, several arguments and a trailing comment");
+        Check(AuthorizedKeysFile.TryParseDirective("authorizedkeysfile=/etc/ssh/authorized_keys", out configKeyword, out configArgs)
+            && configKeyword == "authorizedkeysfile" && configArgs.SequenceEqual(new[] { "/etc/ssh/authorized_keys" }),
+            "sshd_config: keyword=value without blanks");
+        Check(AuthorizedKeysFile.TryParseDirective("AuthorizedKeysFile = \"/etc/ssh/my keys/authorized_keys\"", out configKeyword, out configArgs)
+            && configKeyword == "AuthorizedKeysFile" && configArgs.SequenceEqual(new[] { "/etc/ssh/my keys/authorized_keys" }),
+            "sshd_config: keyword = quoted value");
+
+        List<string> sshdLines = new List<string>
+        {
+            "# AuthorizedKeysFile /etc/ssh/commented_out",
+            "PasswordAuthentication no",
+            "AuthorizedKeysFileX /etc/ssh/not_this_keyword",
+        };
+        List<string> configured = AuthorizedKeysFile.ParseAuthorizedKeysFiles(sshdLines, out bool found);
+        Check(!found && configured == null, "sshd_config: no active AuthorizedKeysFile means the default");
+
+        configured = AuthorizedKeysFile.ParseAuthorizedKeysFiles(new[] { "AuthorizedKeysFile /etc/first", "AuthorizedKeysFile /etc/second" }, out found);
+        Check(found && configured.SequenceEqual(new[] { "/etc/first" }), "sshd_config: the first AuthorizedKeysFile wins");
+
+        configured = AuthorizedKeysFile.ParseAuthorizedKeysFiles(new[] { "AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2" }, out found);
+        Check(found && configured.SequenceEqual(new[] { ".ssh/authorized_keys", ".ssh/authorized_keys2" }), "sshd_config: several key files");
+
+        configured = AuthorizedKeysFile.ParseAuthorizedKeysFiles(new[] { "AuthorizedKeysFile none" }, out found);
+        Check(found && configured.Count == 0, "sshd_config: AuthorizedKeysFile none gives no files");
+
+        configured = AuthorizedKeysFile.ParseAuthorizedKeysFiles(new[]
+        {
+            "Match User alice",
+            "    AuthorizedKeysFile /etc/ssh/only_alice",
+            "Match all",
+            "    AuthorizedKeysFile /etc/ssh/everyone",
+        }, out found);
+        Check(found && configured.SequenceEqual(new[] { "/etc/ssh/everyone" }), "sshd_config: a conditional Match block is skipped, Match all applies");
+
+        configured = AuthorizedKeysFile.ParseAuthorizedKeysFiles(new[] { "Match User bob", "    AuthorizedKeysFile /etc/ssh/only_bob" }, out found);
+        Check(!found && configured == null, "sshd_config: a directive only in a conditional Match block is not used");
+
+        configured = AuthorizedKeysFile.ParseAuthorizedKeysFiles(new[] { "authorizedkeysfile=/etc/ssh/authorized_keys" }, out found);
+        Check(found && configured.SequenceEqual(new[] { "/etc/ssh/authorized_keys" }), "sshd_config: keyword and value are case-insensitive");
+
+        List<string> expanded = AuthorizedKeysFile.ExpandAuthorizedKeysPaths(
+            new[] { ".ssh/authorized_keys", "/etc/ssh/authorized_keys", "%h/keys/%u-%U-%%" },
+            "/home/alice", "alice", "1001");
+        Check(expanded.SequenceEqual(new[] { "/home/alice/.ssh/authorized_keys", "/etc/ssh/authorized_keys", "/home/alice/keys/alice-1001-%" }),
+            "expand: relative paths use the home directory and %h/%u/%U/%% are replaced");
+        expanded = AuthorizedKeysFile.ExpandAuthorizedKeysPaths(new[] { ".ssh/authorized_keys", ".ssh/authorized_keys", null, "" }, "/home/alice", "alice", "1001");
+        Check(expanded.SequenceEqual(new[] { "/home/alice/.ssh/authorized_keys" }), "expand: duplicates and empty entries are dropped");
+
+        Check(AuthorizedKeysFile.QuoteGlobPattern("/etc/ssh/sshd_config.d/*.conf") == "'/etc/ssh/sshd_config.d/'*'.conf'", "glob: wildcard stays outside quotes");
+        Check(AuthorizedKeysFile.QuoteGlobPattern("/a b/c?.conf") == "'/a b/c'?'.conf'", "glob: spaces are quoted, wildcard expands");
+        Check(AuthorizedKeysFile.QuoteGlobPattern("/a'b/*") == "'/a'\\''b/'*", "glob: an apostrophe is escaped");
+
+        // StrictModes defaults to yes in OpenSSH; the first active directive wins and conditional Match blocks are skipped.
+        Check(AuthorizedKeysFile.ParseStrictModes(new[] { "# StrictModes no", "Port 22" }), "strict modes: absent means yes");
+        Check(!AuthorizedKeysFile.ParseStrictModes(new[] { "StrictModes no" }), "strict modes: explicitly no");
+        Check(!AuthorizedKeysFile.ParseStrictModes(new[] { "strictmodes=NO" }), "strict modes: keyword and value are case-insensitive");
+        Check(AuthorizedKeysFile.ParseStrictModes(new[] { "StrictModes yes", "StrictModes no" }), "strict modes: the first directive wins");
+        Check(!AuthorizedKeysFile.ParseStrictModes(new[] { "StrictModes no", "StrictModes yes" }), "strict modes: a later directive does not replace the first");
+        Check(AuthorizedKeysFile.ParseStrictModes(new[] { "Match User alice", "  StrictModes no", "Match all", "  StrictModes yes" }),
+            "strict modes: a conditional Match block is skipped, Match all applies");
+        Check(AuthorizedKeysFile.ParseStrictModes(new[] { "Match User bob", "  StrictModes no" }), "strict modes: a conditional Match block alone does not turn it off");
+
         // Fingerprints of a host key: the expected texts are what ssh-keygen -l prints for the same ed25519 public key
         // (AAAAC3NzaC1lZDI1NTE5AAAAILTAwIfu28sItna409oruYx5zLvtRCc6QfQ8Dwa0z6b+).
         byte[] hostBlob = Convert.FromBase64String("AAAAC3NzaC1lZDI1NTE5AAAAILTAwIfu28sItna409oruYx5zLvtRCc6QfQ8Dwa0z6b+");

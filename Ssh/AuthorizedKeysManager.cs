@@ -45,12 +45,25 @@ internal static class AuthorizedKeysManager
                 sshSession.ThrowIfConnectionLost();
                 return false;
             }
-            if (!FileHoldsKey(sshSession, homeDir + "/.ssh/authorized_keys", keyBlob))
+            string homeAuthKeysPath = homeDir + "/.ssh/authorized_keys";
+            List<string> dropbearFiles = GetDropbearRootKeyFiles(sshSession);
+            if (dropbearFiles.Count > 0)
             {
-                return false;
+                if (!FileHoldsKey(sshSession, homeAuthKeysPath, keyBlob))
+                {
+                    return false;
+                }
+                // Dropbear reads the keys of root from another file: a key that is only in ~/.ssh is not accepted there.
+                return dropbearFiles.All(path => FileHoldsKey(sshSession, path, keyBlob));
             }
-            // Dropbear reads the keys of root from another file: a key that is only in ~/.ssh is not accepted there.
-            return GetDropbearRootKeyFiles(sshSession).All(path => FileHoldsKey(sshSession, path, keyBlob));
+            // OpenSSH can be told another file (or several) with AuthorizedKeysFile in sshd_config. A key that is only
+            // in ~/.ssh is not accepted then: sshd never reads that file.
+            List<string> configuredFiles = GetConfiguredAuthorizedKeysFiles(sshSession, homeDir);
+            if (configuredFiles != null)
+            {
+                return configuredFiles.Any(path => FileHoldsKey(sshSession, path, keyBlob));
+            }
+            return FileHoldsKey(sshSession, homeAuthKeysPath, keyBlob);
         }
         catch (IOException) when (sshSession.IsConnectionClosed)
         {
@@ -131,9 +144,326 @@ internal static class AuthorizedKeysManager
         return files;
     }
 
+    private const string SshdConfigPath = "/etc/ssh/sshd_config";
+
     /// <summary>
-    /// The key files (of a Unix host) that hold the key now: the one in the home directory and, for root on Dropbear, its own file. Tells
-    /// afterwards which files an installation added the key to, and so what taking it out again may touch.
+    /// The effective StrictModes setting of sshd_config. A missing or unreadable config means the OpenSSH default (yes).
+    /// A lost connection is thrown.
+    /// </summary>
+    private static bool IsStrictModesEnabled(SshSession sshSession)
+    {
+        List<string> configLines;
+        try
+        {
+            configLines = ReadSshdConfig(sshSession, SshdConfigPath, 0, new HashSet<string>(StringComparer.Ordinal));
+        }
+        catch (IOException) when (sshSession.IsConnectionClosed)
+        {
+            throw;
+        }
+        catch
+        {
+            sshSession.ThrowIfConnectionLost();
+            return true;
+        }
+        if (configLines == null)
+        {
+            return true;
+        }
+        return AuthorizedKeysFile.ParseStrictModes(configLines);
+    }
+
+    private sealed class ModeAndOwner
+    {
+        public int Mode;
+        public int Owner;
+    }
+
+    private sealed class StrictModeRepairResult
+    {
+        public readonly List<string> Repaired = new List<string>();
+        public readonly List<string> Problems = new List<string>();
+    }
+
+    /// <summary>
+    /// OpenSSH with StrictModes yes refuses a key when the key file, its directory or any parent directory is writable
+    /// by group or others (or is owned by neither the user nor root). The installation already sets .ssh to 700 and the
+    /// key file to 600, but a home directory with unusual permissions (for example /root with mode 1777 on an embedded
+    /// system) still makes sshd reject the key. Remove such write bits when needed; ownership problems are reported,
+    /// not changed.
+    /// </summary>
+    private static StrictModeRepairResult RepairStrictModesIfNeeded(SshSession sshSession)
+    {
+        StrictModeRepairResult result = new StrictModeRepairResult();
+        if (!IsStrictModesEnabled(sshSession))
+        {
+            return result;
+        }
+        string homeDir = GetHomeDirectory(sshSession);
+        List<string> keyFiles = GetUnixKeyFiles(sshSession, homeDir);
+        if (keyFiles.Any(path => path.StartsWith("/etc/dropbear/", StringComparison.Ordinal)))
+        {
+            // Dropbear does not use the StrictModes rules of OpenSSH.
+            return result;
+        }
+        int? currentUserId = null;
+        try
+        {
+            string idText = GetRemoteUserId(sshSession);
+            if (int.TryParse(idText, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int parsedUserId))
+            {
+                currentUserId = parsedUserId;
+            }
+        }
+        catch (IOException) when (sshSession.IsConnectionClosed)
+        {
+            throw;
+        }
+        catch
+        {
+            sshSession.ThrowIfConnectionLost();
+        }
+        HashSet<string> seenPaths = new HashSet<string>(StringComparer.Ordinal);
+        List<string> paths = new List<string>();
+        foreach (string keyFile in keyFiles)
+        {
+            string current = keyFile;
+            while (!string.IsNullOrEmpty(current) && seenPaths.Add(current))
+            {
+                paths.Add(current);
+                if (current == "/")
+                {
+                    break;
+                }
+                int slash = current.LastIndexOf('/');
+                if (slash < 0)
+                {
+                    break;
+                }
+                current = slash == 0 ? "/" : current.Substring(0, slash);
+            }
+        }
+        foreach (string path in paths)
+        {
+            ModeAndOwner info = GetModeAndOwner(sshSession, path);
+            if (info == null)
+            {
+                continue;
+            }
+            string modeText = Convert.ToString(info.Mode, 8);
+            if ((info.Mode & 0x12) != 0)
+            {
+                if (path == "/")
+                {
+                    result.Problems.Add("/ is writable by group or others (" + modeText + ")");
+                }
+                else if (sshSession.RunCommandChecked("chmod go-w " + ScpChannelStream.QuotePath(path), requireSuccess: true) != null)
+                {
+                    result.Repaired.Add(path + " (" + modeText + ")");
+                }
+                else
+                {
+                    sshSession.ThrowIfConnectionLost();
+                    result.Problems.Add(path + " is writable by group or others (" + modeText + "), and removing those write permissions failed");
+                }
+            }
+            if (info.Owner != 0 && (currentUserId == null || info.Owner != currentUserId.Value))
+            {
+                result.Problems.Add(path + " is owned by uid " + info.Owner + ", not by the user or root");
+            }
+        }
+        return result;
+    }
+
+    private static ModeAndOwner GetModeAndOwner(SshSession sshSession, string path)
+    {
+        List<string> output = sshSession.RunCommandChecked("stat -c '%a %u' " + ScpChannelStream.QuotePath(path), requireSuccess: true);
+        if (output == null)
+        {
+            sshSession.ThrowIfConnectionLost();
+            return null;
+        }
+        string line = output.Select(item => item.Trim()).FirstOrDefault(item => item.Length > 0);
+        if (line == null)
+        {
+            return null;
+        }
+        string[] parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2)
+        {
+            return null;
+        }
+        try
+        {
+            return new ModeAndOwner
+            {
+                Mode = Convert.ToInt32(parts[0], 8),
+                Owner = int.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture)
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The key files named by AuthorizedKeysFile in /etc/ssh/sshd_config, with %h/%u/%U expanded and relative paths
+    /// made relative to the home directory. Null when the config cannot be read or has no active directive (the
+    /// default ~/.ssh/authorized_keys applies then). An empty list means "AuthorizedKeysFile none".
+    /// </summary>
+    private static List<string> GetConfiguredAuthorizedKeysFiles(SshSession sshSession, string homeDir)
+    {
+        List<string> configLines;
+        try
+        {
+            configLines = ReadSshdConfig(sshSession, SshdConfigPath, 0, new HashSet<string>(StringComparer.Ordinal));
+        }
+        catch (IOException) when (sshSession.IsConnectionClosed)
+        {
+            throw;
+        }
+        catch
+        {
+            sshSession.ThrowIfConnectionLost();
+            return null;
+        }
+        if (configLines == null)
+        {
+            return null;
+        }
+        List<string> configured = AuthorizedKeysFile.ParseAuthorizedKeysFiles(configLines, out bool found);
+        if (!found)
+        {
+            return null;
+        }
+        if (configured.Count == 0)
+        {
+            return configured;
+        }
+        bool needUserName = configured.Any(path => path.Contains("%u", StringComparison.Ordinal));
+        bool needUserId = configured.Any(path => path.Contains("%U", StringComparison.Ordinal));
+        string userName = needUserName ? GetRemoteUserName(sshSession) : null;
+        string numericUserId = needUserId ? GetRemoteUserId(sshSession) : null;
+        return AuthorizedKeysFile.ExpandAuthorizedKeysPaths(configured, homeDir, userName, numericUserId);
+    }
+
+    private static string GetRemoteUserName(SshSession sshSession)
+    {
+        List<string> output = sshSession.RunCommandChecked("id -un", requireSuccess: true);
+        if (output == null)
+        {
+            sshSession.ThrowIfConnectionLost();
+            throw new RemoteOperationException("Failed to detect the user name for AuthorizedKeysFile");
+        }
+        string name = output.Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0);
+        if (name == null)
+        {
+            throw new RemoteOperationException("Failed to detect the user name for AuthorizedKeysFile");
+        }
+        return name;
+    }
+
+    private static string GetRemoteUserId(SshSession sshSession)
+    {
+        List<string> output = sshSession.RunCommandChecked("id -u", requireSuccess: true);
+        if (output == null)
+        {
+            sshSession.ThrowIfConnectionLost();
+            throw new RemoteOperationException("Failed to detect the user id for AuthorizedKeysFile");
+        }
+        string id = output.Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0);
+        if (id == null)
+        {
+            throw new RemoteOperationException("Failed to detect the user id for AuthorizedKeysFile");
+        }
+        return id;
+    }
+
+    /// <summary>
+    /// The lines of an sshd_config with its Include files put at the places where they are included. A file that
+    /// cannot be read is left out (the default configuration is assumed); a lost connection is thrown.
+    /// </summary>
+    private static List<string> ReadSshdConfig(SshSession sshSession, string path, int depth, HashSet<string> visited)
+    {
+        if (depth > 8 || !visited.Add(path))
+        {
+            return null;
+        }
+        List<string> lines = ReadFileLines(sshSession, path);
+        if (lines == null)
+        {
+            return null;
+        }
+        List<string> expanded = new List<string>();
+        foreach (string line in lines)
+        {
+            if (AuthorizedKeysFile.TryParseDirective(line, out string keyword, out List<string> arguments)
+                && keyword.Equals("Include", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (string pattern in arguments)
+                {
+                    string resolvedPattern = pattern.StartsWith("/", StringComparison.Ordinal) ? pattern : "/etc/ssh/" + pattern;
+                    List<string> matchedFiles = ListIncludeFiles(sshSession, resolvedPattern);
+                    if (matchedFiles == null)
+                    {
+                        continue;
+                    }
+                    foreach (string matchedPath in matchedFiles)
+                    {
+                        try
+                        {
+                            List<string> included = ReadSshdConfig(sshSession, matchedPath, depth + 1, visited);
+                            if (included != null)
+                            {
+                                expanded.AddRange(included);
+                            }
+                        }
+                        catch (IOException) when (sshSession.IsConnectionClosed)
+                        {
+                            throw;
+                        }
+                        catch
+                        {
+                            sshSession.ThrowIfConnectionLost();
+                        }
+                    }
+                }
+            }
+            else
+            {
+                expanded.Add(line);
+            }
+        }
+        return expanded;
+    }
+
+    private static List<string> ListIncludeFiles(SshSession sshSession, string pattern)
+    {
+        try
+        {
+            List<string> output = sshSession.RunCommandChecked("ls -1d " + AuthorizedKeysFile.QuoteGlobPattern(pattern), requireSuccess: true);
+            if (output != null)
+            {
+                return output.Select(line => line.Trim()).Where(line => line.Length > 0).ToList();
+            }
+            sshSession.ThrowIfConnectionLost();
+        }
+        catch (IOException) when (sshSession.IsConnectionClosed)
+        {
+            throw;
+        }
+        catch
+        {
+            sshSession.ThrowIfConnectionLost();
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The key files (of a Unix host) that hold the key now: the configured ones (or the one in the home directory by
+    /// default) and, for root on Dropbear, its own file. Tells afterwards which files an installation added the key to,
+    /// and so what taking it out again may touch.
     /// </summary>
     private static HashSet<string> FilesHoldingKey(SshSession sshSession, byte[] keyBlob)
     {
@@ -141,11 +471,12 @@ internal static class AuthorizedKeysManager
         try
         {
             string homeDir = AuthorizedKeysFile.PickHomeDirectory(sshSession.RunCommandChecked("pwd", requireSuccess: true));
-            if (homeDir != null && FileHoldsKey(sshSession, homeDir + "/.ssh/authorized_keys", keyBlob))
+            if (homeDir == null)
             {
-                holding.Add(homeDir + "/.ssh/authorized_keys");
+                sshSession.ThrowIfConnectionLost();
+                return holding;
             }
-            foreach (string path in GetDropbearRootKeyFiles(sshSession))
+            foreach (string path in GetUnixKeyFiles(sshSession, homeDir))
             {
                 if (FileHoldsKey(sshSession, path, keyBlob))
                 {
@@ -164,6 +495,28 @@ internal static class AuthorizedKeysManager
         return holding;
     }
 
+    /// <summary>
+    /// The files sshd reads on a Unix host: the Dropbear root file together with the home one (as before), the files
+    /// named by AuthorizedKeysFile in sshd_config when it is set, or ~/.ssh/authorized_keys by default.
+    /// </summary>
+    private static List<string> GetUnixKeyFiles(SshSession sshSession, string homeDir)
+    {
+        string homeAuthKeysPath = homeDir + "/.ssh/authorized_keys";
+        List<string> dropbearFiles = GetDropbearRootKeyFiles(sshSession);
+        if (dropbearFiles.Count > 0)
+        {
+            List<string> both = new List<string> { homeAuthKeysPath };
+            both.AddRange(dropbearFiles);
+            return both;
+        }
+        List<string> configuredFiles = GetConfiguredAuthorizedKeysFiles(sshSession, homeDir);
+        if (configuredFiles != null)
+        {
+            return configuredFiles;
+        }
+        return new List<string> { homeAuthKeysPath };
+    }
+
     /// <param name="keepFiles">Files (full paths) that the key stays in: where it was before it was installed.</param>
     public static void RemoveAuthorizedKey(SshSession sshSession, byte[] keyBlob, ISet<string> keepFiles = null)
     {
@@ -176,30 +529,37 @@ internal static class AuthorizedKeysManager
         // Dropbear reads the keys of root from its own file, so the key is still accepted as long as it is there: a failure
         // in any file is an error. Every file gets its turn first, so that one failure does not leave the key in the others.
         List<string> failures = new List<string>();
-        foreach (string path in GetDropbearRootKeyFiles(sshSession))
+        foreach (string path in GetRemovalKeyFiles(sshSession, homeDir))
         {
-            if (keepFiles == null || !keepFiles.Contains(path))
+            if (keepFiles != null && keepFiles.Contains(path))
             {
-                TryRemoveKeyFromFile(sshSession, path, keyBlob, failures);
+                // The key was there before the installation: it stays.
+                continue;
             }
-        }
-        if (keepFiles != null && keepFiles.Contains(homeDir + "/.ssh/authorized_keys"))
-        {
-            // The key was there before, only the other file lacked it: it stays.
-        }
-        else if (sshSession.RunCommandChecked("test -d " + ScpChannelStream.QuotePath(homeDir + "/.ssh"), requireSuccess: true) == null)
-        {
-            // No .ssh directory means there is no key to remove; a lost connection means the removal did not happen.
-            sshSession.ThrowIfConnectionLost();
-        }
-        else
-        {
-            TryRemoveKeyFromFile(sshSession, homeDir + "/.ssh/authorized_keys", keyBlob, failures);
+            TryRemoveKeyFromFile(sshSession, path, keyBlob, failures);
         }
         if (failures.Count > 0)
         {
             throw new RemoteOperationException(string.Join(Environment.NewLine, failures));
         }
+    }
+
+    private static List<string> GetRemovalKeyFiles(SshSession sshSession, string homeDir)
+    {
+        string homeAuthKeysPath = homeDir + "/.ssh/authorized_keys";
+        List<string> dropbearFiles = GetDropbearRootKeyFiles(sshSession);
+        if (dropbearFiles.Count > 0)
+        {
+            // Dropbear files first (the existing order), the home file last.
+            List<string> both = new List<string>(dropbearFiles) { homeAuthKeysPath };
+            return both;
+        }
+        List<string> configuredFiles = GetConfiguredAuthorizedKeysFiles(sshSession, homeDir);
+        if (configuredFiles != null)
+        {
+            return configuredFiles;
+        }
+        return new List<string> { homeAuthKeysPath };
     }
 
     private static void TryRemoveKeyFromFile(SshSession sshSession, string path, byte[] keyBlob, List<string> failures)
@@ -336,10 +696,16 @@ internal static class AuthorizedKeysManager
             WindowsAuthorizedKeys.Append(sshSession, keyString, keyBlob);
             return;
         }
+        AppendKeyCore(sshSession, keyString, keyBlob, confirmCleanup);
+    }
+
+    /// <summary>Adds the key to every key file of a Unix host and returns the files it was meant for.</summary>
+    private static List<string> AppendKeyCore(SshSession sshSession, string keyString, byte[] keyBlob, Func<string, bool> confirmCleanup)
+    {
         List<string> touchedFiles = new List<string>();
         try
         {
-            InstallKey(sshSession, keyString, keyBlob, touchedFiles);
+            return InstallKey(sshSession, keyString, keyBlob, touchedFiles);
         }
         catch (Exception exception) when (confirmCleanup != null && touchedFiles.Count > 0 && !sshSession.IsConnectionClosed)
         {
@@ -370,9 +736,17 @@ internal static class AuthorizedKeysManager
         // On Dropbear the key counts as authorized only when both files hold it, so "added" can also mean that one of them had it already:
         // taking the key out again must leave that one alone.
         HashSet<string> keptFiles = added && sshSession.RemoteOs != RemoteOsKind.Windows ? FilesHoldingKey(sshSession, keyBlob) : null;
+        List<string> installedFiles = null;
         if (added)
         {
-            AppendAuthorizedKey(sshSession, keyString, confirmCleanup);
+            if (sshSession.RemoteOs == RemoteOsKind.Windows)
+            {
+                WindowsAuthorizedKeys.Append(sshSession, keyString, keyBlob);
+            }
+            else
+            {
+                installedFiles = AppendKeyCore(sshSession, keyString, keyBlob, confirmCleanup);
+            }
         }
         string problem = checkLogin();
         if (problem == null)
@@ -381,51 +755,91 @@ internal static class AuthorizedKeysManager
         }
         // The verification may have failed because the main connection dropped too: then nothing can be cleaned up.
         sshSession.ThrowIfConnectionLost();
+        StrictModeRepairResult strictModeResult = new StrictModeRepairResult();
+        if (sshSession.RemoteOs != RemoteOsKind.Windows)
+        {
+            try
+            {
+                strictModeResult = RepairStrictModesIfNeeded(sshSession);
+                if (strictModeResult.Repaired.Count > 0)
+                {
+                    // The permissions OpenSSH StrictModes complained about are fixed: try the login again before giving up.
+                    string retryProblem = checkLogin();
+                    if (retryProblem == null)
+                    {
+                        return;
+                    }
+                    problem = retryProblem;
+                }
+            }
+            catch (IOException) when (sshSession.IsConnectionClosed)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                sshSession.ThrowIfConnectionLost();
+                strictModeResult.Problems.Add("the key permissions could not be checked: " + exception.Message);
+            }
+        }
         string note = string.Empty;
+        if (strictModeResult.Repaired.Count > 0)
+        {
+            note += Environment.NewLine + "StrictModes: removed group/other write permission from: " + string.Join(", ", strictModeResult.Repaired) + ".";
+        }
+        foreach (string strictProblem in strictModeResult.Problems)
+        {
+            note += Environment.NewLine + "StrictModes: " + strictProblem + ".";
+        }
+        if (installedFiles != null && installedFiles.Count > 0)
+        {
+            note += Environment.NewLine + "The key was written to: " + string.Join(", ", installedFiles) + ".";
+        }
         if (added)
         {
             try
             {
                 RemoveAuthorizedKey(sshSession, keyBlob, keptFiles);
-                note = Environment.NewLine + "The key was removed from the server again.";
+                note += Environment.NewLine + "The key was removed from the server again.";
             }
             catch (Exception exception)
             {
                 sshSession.ThrowIfConnectionLost();
-                note = Environment.NewLine + "The key could not be removed from the server again: " + exception.Message;
+                note += Environment.NewLine + "The key could not be removed from the server again: " + exception.Message;
             }
         }
         throw new RemoteOperationException("The server does not accept the key for login: " + problem + note);
     }
 
-    private static void InstallKey(SshSession sshSession, string keyString, byte[] keyBlob, List<string> touchedFiles)
+    private static List<string> InstallKey(SshSession sshSession, string keyString, byte[] keyBlob, List<string> touchedFiles)
     {
         string homeDir = GetHomeDirectory(sshSession);
-        string sshDir = ScpChannelStream.QuotePath(homeDir + "/.ssh");
-        if (sshSession.RunCommandChecked("test -d " + sshDir + " || mkdir -m 700 " + sshDir, requireSuccess: true) == null)
+        List<string> targets = GetUnixKeyFiles(sshSession, homeDir);
+        if (targets.Count == 0)
         {
-            sshSession.ThrowIfConnectionLost();
-            throw new RemoteOperationException("Cannot access .ssh directory");
+            throw new RemoteOperationException("sshd_config sets AuthorizedKeysFile to none; public key authentication is disabled on the server.");
         }
-        string authKeysPath = homeDir + "/.ssh/authorized_keys";
-        string quotedAuthKeysPath = ScpChannelStream.QuotePath(authKeysPath);
+        string homeSshDir = homeDir.TrimEnd('/') + "/.ssh";
+        HashSet<string> ensuredDirectories = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string path in targets)
+        {
+            EnsureKeyDirectory(sshSession, homeDir, path, ensuredDirectories);
+        }
         // The key may already be there when only the Dropbear file lacks it: do not add it twice.
-        if (!FileHoldsKey(sshSession, authKeysPath, keyBlob))
+        foreach (string path in targets)
         {
-            touchedFiles.Add(authKeysPath);
-            AppendLine(sshSession, authKeysPath, keyString);
-        }
-        SetMode(sshSession, "700", sshDir);
-        SetMode(sshSession, "600", quotedAuthKeysPath);
-        foreach (string path in GetDropbearRootKeyFiles(sshSession))
-        {
-            if (FileHoldsKey(sshSession, path, keyBlob))
+            if (!FileHoldsKey(sshSession, path, keyBlob))
             {
-                continue;
+                touchedFiles.Add(path);
+                AppendLine(sshSession, path, keyString);
             }
-            // Dropbear does not read the home directory for root, so a key missing here is a key that does not work.
-            touchedFiles.Add(path);
-            AppendLine(sshSession, path, keyString);
+        }
+        if (ensuredDirectories.Contains(homeSshDir))
+        {
+            SetMode(sshSession, "700", ScpChannelStream.QuotePath(homeSshDir));
+        }
+        foreach (string path in targets)
+        {
             SetMode(sshSession, "600", ScpChannelStream.QuotePath(path));
         }
         // The scripts above can end without having stored the key (full flash, a channel that was closed early):
@@ -433,6 +847,36 @@ internal static class AuthorizedKeysManager
         if (!IsKeyAuthorized(sshSession, keyBlob))
         {
             throw new RemoteOperationException("The key was not found in authorized_keys after adding it");
+        }
+        return targets;
+    }
+
+    /// <summary>
+    /// Makes sure the directory of a key file exists. The .ssh directory of the home is created with mode 700 (its
+    /// message stays the one the installation always gave); another directory, such as /etc/ssh, must exist or is
+    /// created with its parents, without changing the mode of a directory that is already there.
+    /// </summary>
+    private static void EnsureKeyDirectory(SshSession sshSession, string homeDir, string keyFilePath, HashSet<string> ensuredDirectories)
+    {
+        int slash = keyFilePath.LastIndexOf('/');
+        if (slash <= 0)
+        {
+            return;
+        }
+        string directory = keyFilePath.Substring(0, slash);
+        if (!ensuredDirectories.Add(directory))
+        {
+            return;
+        }
+        string quotedDirectory = ScpChannelStream.QuotePath(directory);
+        bool isHomeSshDirectory = string.Equals(directory, homeDir.TrimEnd('/') + "/.ssh", StringComparison.Ordinal);
+        string command = isHomeSshDirectory
+            ? "test -d " + quotedDirectory + " || mkdir -m 700 " + quotedDirectory
+            : "test -d " + quotedDirectory + " || mkdir -p -m 700 " + quotedDirectory;
+        if (sshSession.RunCommandChecked(command, requireSuccess: true) == null)
+        {
+            sshSession.ThrowIfConnectionLost();
+            throw new RemoteOperationException(isHomeSshDirectory ? "Cannot access .ssh directory" : "Cannot access directory " + directory);
         }
     }
 

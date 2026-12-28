@@ -80,9 +80,84 @@ internal static class Program
         AuthorizedKeysManager.AppendAuthorizedKey(session, line);
         Check(session.Files[home].Contains(line) && session.Files[dropbear].Contains(line), "dropbear: the key is in the home file and in /etc/dropbear");
 
+        // OpenSSH with AuthorizedKeysFile pointing somewhere else (for example a shared /etc/ssh/authorized_keys):
+        // the key must go to that file, and a key in ~/.ssh must not count as authorized.
+        const string sshdConfig = "/etc/ssh/sshd_config";
+        const string systemKeys = "/etc/ssh/authorized_keys";
+        session = new SshSession();
+        session.Files[sshdConfig] = "Port 22\nAuthorizedKeysFile " + systemKeys + " # custom location\n";
+        session.Files[home] = line + "\n";
+        Check(!AuthorizedKeysManager.IsKeyAuthorized(session, key), "custom: a key only in ~/.ssh is not authorized when sshd_config names another file");
+        session.Files[home] = KeyLine(other) + "\n";
+        AuthorizedKeysManager.AppendAuthorizedKey(session, line);
+        Check(session.Files[systemKeys] == line + "\n", "custom: the key is installed in the file sshd_config names");
+        Check(session.Files[home] == KeyLine(other) + "\n", "custom: the default home file is left alone");
+        Check(session.Commands.Contains("chmod 600 '" + systemKeys + "'"), "custom: the configured file is chmod 600");
+        Check(AuthorizedKeysManager.IsKeyAuthorized(session, key), "custom: the installed key is authorized");
+        session.Files[systemKeys] = KeyLine(other) + "\n" + line + "\n" + KeyLine(Blob(3)) + "\n";
+        AuthorizedKeysManager.RemoveAuthorizedKey(session, key);
+        Check(session.Files[systemKeys] == KeyLine(other) + "\n" + KeyLine(Blob(3)) + "\n", "custom remove: only the key lines go from the configured file");
+        Check(session.Files[home] == KeyLine(other) + "\n", "custom remove: the default home file is left alone");
+        Check(!AuthorizedKeysManager.IsKeyAuthorized(session, key), "custom remove: the key is no longer authorized");
+
+        session = new SshSession { Home = "/home/alice", UserName = "alice" };
+        session.Files[sshdConfig] = "AuthorizedKeysFile %h/.ssh/keys_%u_%U\n";
+        AuthorizedKeysManager.AppendAuthorizedKey(session, line);
+        Check(session.Files["/home/alice/.ssh/keys_alice_1000"] == line + "\n"
+            && !session.Files.ContainsKey("/home/alice/.ssh/authorized_keys"), "custom tokens: %h, %u and %U are expanded");
+        Check(AuthorizedKeysManager.IsKeyAuthorized(session, key), "custom tokens: the expanded file is checked");
+
+        session = new SshSession { Home = "/home/bob", UserName = "bob" };
+        session.Files[sshdConfig] = "AuthorizedKeysFile .ssh/custom_keys\n";
+        AuthorizedKeysManager.AppendAuthorizedKey(session, line);
+        Check(session.Files["/home/bob/.ssh/custom_keys"] == line + "\n", "custom relative: the path is in the user's home directory");
+
+        session = new SshSession();
+        session.Files[sshdConfig] = "AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/authorized_keys_root\n";
+        AuthorizedKeysManager.AppendAuthorizedKey(session, line);
+        Check(session.Files[home].Contains(line) && session.Files["/etc/ssh/authorized_keys_root"].Contains(line), "custom multiple: the key is installed in every configured file");
+        session.Files.Remove(home);
+        session.Files["/etc/ssh/authorized_keys_root"] = KeyLine(other) + "\n" + line + "\n";
+        Check(AuthorizedKeysManager.IsKeyAuthorized(session, key), "custom multiple: a key in any configured file is authorized");
+        AuthorizedKeysManager.RemoveAuthorizedKey(session, key);
+        Check(session.Files["/etc/ssh/authorized_keys_root"] == KeyLine(other) + "\n" && !session.Files.ContainsKey(home), "custom multiple: removal cleans the configured files only");
+
+        session = new SshSession();
+        session.Files[sshdConfig] = "Include sshd_config.d/*.conf\n";
+        session.Files["/etc/ssh/sshd_config.d/10-keys.conf"] = "AuthorizedKeysFile " + systemKeys + "\n";
+        AuthorizedKeysManager.AppendAuthorizedKey(session, line);
+        Check(session.Files[systemKeys] == line + "\n" && !session.Files.ContainsKey(home), "include: AuthorizedKeysFile from an included drop-in is used");
+
+        session = new SshSession();
+        session.Files[sshdConfig] = "AuthorizedKeysFile " + systemKeys + "\n";
+        session.Unreadable.Add(sshdConfig);
+        AuthorizedKeysManager.AppendAuthorizedKey(session, line);
+        Check(session.Files[home] == line + "\n", "custom: an unreadable sshd_config falls back to ~/.ssh/authorized_keys");
+
+        session = new SshSession();
+        session.Files[sshdConfig] = "Match User root\n    AuthorizedKeysFile " + systemKeys + "\n";
+        AuthorizedKeysManager.AppendAuthorizedKey(session, line);
+        Check(session.Files[home] == line + "\n" && !session.Files.ContainsKey(systemKeys), "match: a conditional AuthorizedKeysFile does not replace the default file");
+
+        session = new SshSession();
+        session.Files[sshdConfig] = "AuthorizedKeysFile none\n";
+        session.Files[home] = line + "\n";
+        Check(!AuthorizedKeysManager.IsKeyAuthorized(session, key), "none: AuthorizedKeysFile none authorizes no key file");
+        Exception error = Catch(() => AuthorizedKeysManager.AppendAuthorizedKey(session, line));
+        Check(error is RemoteOperationException && error.Message.Contains("none"), "none: installation explains that public key authentication is disabled");
+        AuthorizedKeysManager.RemoveAuthorizedKey(session, key);
+        Check(session.Files[home] == line + "\n", "none: removal leaves the default home file alone");
+
+        session = new SshSession();
+        session.Files[sshdConfig] = "AuthorizedKeysFile " + systemKeys + "\n";
+        session.Files[home] = KeyLine(other) + "\n";
+        error = Catch(() => AuthorizedKeysManager.InstallKeyAndVerifyLogin(session, line, () => "the server rejected the key"));
+        Check(error is RemoteOperationException && error.Message.Contains("removed from the server again") && error.Message.Contains(systemKeys), "custom verify: a rejected key is reported, names the configured file and is taken out of it");
+        Check(!session.Files[systemKeys].Contains(line) && session.Files[home] == KeyLine(other) + "\n", "custom verify: the configured file is cleaned, the home file is not touched");
+
         // Full flash (the overlay of OpenWrt): the error is reported, with the reason from the server.
         session = new SshSession { AppendOutcome = AppendOutcome.DiskFull };
-        Exception error = Catch(() => AuthorizedKeysManager.AppendAuthorizedKey(session, line));
+        error = Catch(() => AuthorizedKeysManager.AppendAuthorizedKey(session, line));
         Check(error != null && error.Message.Contains("No space left on device"), "full disk: installation fails with the message of the server");
         Check(!AuthorizedKeysManager.IsKeyAuthorized(session, key), "full disk: the key is not reported as authorized");
 
@@ -331,6 +406,95 @@ internal static class Program
         logins = 0;
         error = Catch(() => AuthorizedKeysManager.InstallKeyAndVerifyLogin(session, "not a key", () => { logins++; return null; }));
         Check(error is ArgumentException && logins == 0 && session.Files.Count == 0, "verify: a line that is not a key is refused before anything happens");
+
+        // OpenSSH StrictModes rejects a key when the home directory (for example /root with mode 1777 on an embedded
+        // system) is writable by group or others. The installation removes those write bits and verifies the login again.
+        session = new SshSession();
+        session.Files[home] = KeyLine(other) + "\n";
+        session.Modes["/root"] = "1777";
+        logins = 0;
+        error = Catch(() => AuthorizedKeysManager.InstallKeyAndVerifyLogin(session, line, () =>
+        {
+            logins++;
+            return session.StrictModesRejects(home) ? "the server rejected the key" : null;
+        }));
+        Check(error == null && logins == 2, "strict modes: the login is tried again after the permissions are repaired");
+        Check(session.Modes["/root"] == "1755" && session.Commands.Contains("chmod go-w '/root'"), "strict modes: group/other write is removed from /root");
+        Check(session.Files[home] == KeyLine(other) + "\n" + line + "\n", "strict modes: the key stays once the repaired login works");
+
+        session = new SshSession();
+        session.Files[home] = line + "\n";
+        session.Modes["/root"] = "1777";
+        logins = 0;
+        error = Catch(() => AuthorizedKeysManager.InstallKeyAndVerifyLogin(session, line, () =>
+        {
+            logins++;
+            return session.StrictModesRejects(home) ? "the server rejected the key" : null;
+        }));
+        Check(error == null && logins == 2 && session.Files[home] == line + "\n" && session.AppendedPaths.Count == 0,
+            "strict modes: a key that was already there is repaired and stays");
+        Check(session.Modes["/root"] == "1755", "strict modes: the existing key's directory is repaired too");
+
+        session = new SshSession();
+        session.Files[sshdConfig] = "StrictModes no\n";
+        session.Files[home] = KeyLine(other) + "\n";
+        session.Modes["/root"] = "1777";
+        logins = 0;
+        error = Catch(() => AuthorizedKeysManager.InstallKeyAndVerifyLogin(session, line, () =>
+        {
+            logins++;
+            return "the server rejected the key";
+        }));
+        Check(logins == 1 && session.Modes["/root"] == "1777" && !session.Commands.Contains("chmod go-w '/root'"),
+            "strict modes: StrictModes no leaves the permissions alone");
+        Check(error is RemoteOperationException && error.Message.Contains("removed from the server again") && session.Files[home] == KeyLine(other) + "\n",
+            "strict modes: a rejected key is still removed when StrictModes is off");
+
+        session = new SshSession { FailChmod = true };
+        session.Files[home] = KeyLine(other) + "\n";
+        session.Modes["/root"] = "1777";
+        logins = 0;
+        error = Catch(() => AuthorizedKeysManager.InstallKeyAndVerifyLogin(session, line, () =>
+        {
+            logins++;
+            return "the server rejected the key";
+        }));
+        Check(logins == 1 && error is RemoteOperationException, "strict modes: no retry when the permission could not be repaired");
+        Check(error.Message.Contains("/root") && error.Message.Contains("1777") && error.Message.Contains("StrictModes"),
+            "strict modes: the error names the directory and its mode");
+        Check(session.Files[home] == KeyLine(other) + "\n", "strict modes: the rejected key is still taken out when the repair fails");
+
+        session = new SshSession();
+        session.Files[home] = KeyLine(other) + "\n";
+        session.Modes["/root"] = "1777";
+        logins = 0;
+        error = Catch(() => AuthorizedKeysManager.InstallKeyAndVerifyLogin(session, line, () =>
+        {
+            logins++;
+            return "the server rejected the key";
+        }));
+        Check(logins == 2 && error is RemoteOperationException && error.Message.Contains("removed group/other write permission from: /root (1777)"),
+            "strict modes: when the retry still fails the error says what was repaired");
+        Check(session.Files[home] == KeyLine(other) + "\n", "strict modes: the key is removed when the retry still fails");
+
+        session = new SshSession();
+        session.Files[home] = KeyLine(other) + "\n";
+        session.Owners["/root"] = 1234;
+        error = Catch(() => AuthorizedKeysManager.InstallKeyAndVerifyLogin(session, line, () => "the server rejected the key"));
+        Check(error is RemoteOperationException && error.Message.Contains("/root") && error.Message.Contains("owned by uid 1234"),
+            "strict modes: a directory owned by another user is reported");
+
+        session = new SshSession();
+        session.Files[sshdConfig] = "AuthorizedKeysFile " + systemKeys + "\n";
+        session.Modes["/etc"] = "1777";
+        logins = 0;
+        error = Catch(() => AuthorizedKeysManager.InstallKeyAndVerifyLogin(session, line, () =>
+        {
+            logins++;
+            return session.StrictModesRejects(systemKeys) ? "the server rejected the key" : null;
+        }));
+        Check(error == null && logins == 2 && session.Modes["/etc"] == "1755" && session.Files[systemKeys] == line + "\n",
+            "strict modes: a custom AuthorizedKeysFile path is repaired along its directories too");
 
         Console.WriteLine();
         Console.WriteLine(_passed + " checks passed");
