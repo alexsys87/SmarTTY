@@ -46,7 +46,7 @@ GUI-приложение SmarTTY должно быть уже запущено �
 }
 ```
 
-Укажите в `command` абсолютный путь к вашему `SmarTTY.exe` (для сборки из репозитория это, например, `C:\...\SmarTTY\bin\Release\net10.0-windows\SmarTTY.exe`, для single-file сборки — опубликованный `SmarTTY.exe`). Формат файла настроек зависит от MCP-клиента; смысл один: запускать `SmarTTY.exe --mcp-bridge` и общаться с ним через `stdin`/`stdout`.
+Укажите в `command` абсолютный путь к вашему `SmarTTY.exe` (для сборки из репозитория это, например, `C:\...\SmarTTY\bin\Release\net10.0-windows\SmarTTY.exe`, для single-file сборки — опубликованный `SmarTTY.exe`). Формат файла настроек зависит от MCP-клиента; смысл один: запускать `SmarTTY.exe --mcp-bridge` и общаться с ним через `stdin`/`stdout`. Готовая пошаговая инструкция для OpenCode и промпт для другого агента — в [docs/mcp-agent-instruction.md](mcp-agent-instruction.md).
 
 Процесс `--mcp-bridge` работает без окна, без лаунчера и без собственного MCP-сервера: он только передаёт newline-delimited JSON-RPC со стандартного ввода на именованный канал запущенного окна SmarTTY и возвращает ответы в стандартный вывод. Если окно SmarTTY не запущено, доступ выключен или был нажат **Stop AI**, запросы получают понятную ошибку JSON-RPC с кодом `-32001`:
 

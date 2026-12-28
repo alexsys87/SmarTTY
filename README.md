@@ -52,6 +52,7 @@ dotnet build SmarTTY.csproj -c Release
 | 9–10 | [Настройки и горячие клавиши](docs/settings.md#9-настройки-и-горячие-клавиши), [хранение настроек и portable-режим](docs/settings.md#10-хранение-настроек-и-portable-режим) | [docs/settings.md](docs/settings.md) |
 | 11 | Командная строка | [docs/command-line.md](docs/command-line.md) |
 | — | AI-агенты и MCP: включение, запуск моста, инструменты и ограничения | [docs/mcp.md](docs/mcp.md) |
+| — | Инструкция для другого AI-агента: настройка MCP в OpenCode и готовый промпт | [docs/mcp-agent-instruction.md](docs/mcp-agent-instruction.md) |
 | 12 | Решение типичных проблем | [docs/troubleshooting.md](docs/troubleshooting.md) |
 | — | Ограничения текущей реализации | [docs/limitations.md](docs/limitations.md) |
 
