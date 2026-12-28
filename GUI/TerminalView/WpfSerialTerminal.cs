@@ -1352,6 +1352,115 @@ public sealed class WpfSerialTerminal : WpfTerminal, ILocalLinkHost, ILocalCompl
         return true;
     }
 
+    /// <summary>The text typed in the local input line, or null when no input line is shown.</summary>
+    internal string CurrentInputText => _inputLine?.Text;
+
+    /// <summary>
+    /// Sends a key from automation (the MCP send_key tool). With an input line shown the key acts on that line as a real key
+    /// would; without one false is returned so the caller can send the key to the device through <see cref="WpfTerminal.SendAutomationKeyToProgram"/>.
+    /// </summary>
+    internal bool SendAutomationKey(VirtualKey key, bool shift, bool control, bool alt)
+    {
+        key &= VirtualKey.KeyCode;
+        PromptLine line = _inputLine;
+        if (line == null)
+        {
+            return false;
+        }
+        if (IsModifierKey(key))
+        {
+            return true;
+        }
+        if (key == VirtualKey.Escape)
+        {
+            if (_history.IsSearching)
+            {
+                CancelHistorySearch();
+                return true;
+            }
+            if (_completionSession != null)
+            {
+                CloseCompletion();
+                return true;
+            }
+            if (_suggestion.Current != null)
+            {
+                _suggestion.Dismiss(line.Text);
+                RefreshHistorySuggestion();
+            }
+            return true;
+        }
+        bool plain = !shift && !control && !alt;
+        bool controlOnly = control && !shift && !alt;
+        if ((key == VirtualKey.Tab && plain) || (key == VirtualKey.Space && controlOnly))
+        {
+            ShowCompletions();
+            return true;
+        }
+        if (key == VirtualKey.R && controlOnly)
+        {
+            HandleHistorySearch();
+            return true;
+        }
+        if ((key == VirtualKey.Up || key == VirtualKey.Down) && plain)
+        {
+            NavigateHistory(forward: key == VirtualKey.Down);
+            return true;
+        }
+        if (key == VirtualKey.Return && plain)
+        {
+            SubmitCommand();
+            return true;
+        }
+        if (key == VirtualKey.C && controlOnly)
+        {
+            ClearCurrentLine();
+            return true;
+        }
+        if (key == VirtualKey.L && controlOnly)
+        {
+            ClearScreenAndRedrawPrompt();
+            return true;
+        }
+        if (!alt)
+        {
+            switch (key)
+            {
+                case VirtualKey.Left:
+                case VirtualKey.Right:
+                    _history.EndSearch();
+                    line.MoveCaret(line.StepIndex(key == VirtualKey.Right, control), shift);
+                    UpdateGhostText();
+                    return true;
+                case VirtualKey.Home:
+                    line.MoveCaret(0, shift);
+                    return true;
+                case VirtualKey.End:
+                    line.MoveCaret(line.Text.Length, shift);
+                    return true;
+                case VirtualKey.Back:
+                    EditLine(() => line.DeleteBackward(control));
+                    return true;
+                case VirtualKey.Delete when !shift:
+                    EditLine(() => line.DeleteForward(control));
+                    return true;
+                case VirtualKey.A when control && !shift:
+                    line.SelectAll();
+                    UpdateGhostText();
+                    return true;
+                case VirtualKey.PageUp:
+                case VirtualKey.PageDown:
+                    if (!shift && !control)
+                    {
+                        Model.TopLine += key == VirtualKey.PageUp ? -Model.Rows : Model.Rows;
+                    }
+                    return true;
+            }
+        }
+        // The line takes the keyboard while it is shown: keys it does not use are not sent to the device.
+        return true;
+    }
+
     // The output of the device.
 
     /// <summary>Shows what the device sent (on the UI thread) and shows, keeps or drops the input line by what it ends with.</summary>

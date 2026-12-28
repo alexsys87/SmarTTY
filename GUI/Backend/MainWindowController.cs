@@ -4,7 +4,9 @@ using SmarTTY.CodeEditing;
 using SmarTTY.Completion;
 using SmarTTY.Controls;
 using SmarTTY.GUI.Styles;
+using SmarTTY.GUI.Mcp;
 using SmarTTY.IO;
+using SmarTTY.Mcp;
 using SmarTTY.Terminal;
 using SmarTTY.GUI.TerminalView;
 using SmarTTY.Terminal.Input;
@@ -20,6 +22,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -757,6 +760,7 @@ public class MainWindowController : INotifyPropertyChanged
                 }
             }
             _Controller.ApplyGlobalVisualSettings();
+            _Controller.ApplyMcpSettings();
             if (_Controller.Settings.TerminalOpacityPercent < SmarTTY.Utilities.WindowChromeRules.MaxOpacityPercent
                 && !TerminalBackdrop.IsSeeThroughWindow(_Controller._Window))
             {
@@ -1091,6 +1095,67 @@ public class MainWindowController : INotifyPropertyChanged
         private readonly DispatcherTimer _Timer;
 
         private Visibility _StatusBarVisibility;
+
+        private string _AiStatusText;
+
+        private Visibility _AiStatusVisibility = Visibility.Collapsed;
+
+        private Visibility _AiStopVisibility = Visibility.Collapsed;
+
+        public string AiStatusText
+        {
+            get
+            {
+                return _AiStatusText;
+            }
+            set
+            {
+                if (!string.Equals(_AiStatusText, value, StringComparison.Ordinal))
+                {
+                    _AiStatusText = value;
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs("AiStatusText"));
+                }
+            }
+        }
+
+        public Visibility AiStatusVisibility
+        {
+            get
+            {
+                return _AiStatusVisibility;
+            }
+            set
+            {
+                if (_AiStatusVisibility != value)
+                {
+                    _AiStatusVisibility = value;
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs("AiStatusVisibility"));
+                }
+            }
+        }
+
+        public Visibility AiStopVisibility
+        {
+            get
+            {
+                return _AiStopVisibility;
+            }
+            set
+            {
+                if (_AiStopVisibility != value)
+                {
+                    _AiStopVisibility = value;
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs("AiStopVisibility"));
+                }
+            }
+        }
+
+        internal void SetAiStatus(string text, bool visible, bool stopVisible)
+        {
+            AiStatusText = text;
+            AiStatusVisibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            AiStopVisibility = stopVisible ? Visibility.Visible : Visibility.Collapsed;
+        }
 
         public string Status1
         {
@@ -1792,6 +1857,150 @@ public class MainWindowController : INotifyPropertyChanged
             FullScreenMode = commonGUIPreferences.FullScreen;
         }
         ApplyGlobalVisualSettings();
+        ApplyMcpSettings();
+    }
+
+    // The local MCP server that lets an AI agent on this computer inspect and control the terminals ('AI agent access').
+    private McpTerminalHost _McpHost;
+
+    private McpPipeServer _McpServer;
+
+    private int _McpStatusUpdatePending;
+
+    /// <summary>Starts, stops and applies the MCP server after the settings or AI access change (UI thread).</summary>
+    public void ApplyMcpSettings()
+    {
+        Settings.McpServer ??= new McpServerSettings();
+        if (Settings.McpServer.Enabled)
+        {
+            EnsureMcpServer();
+        }
+        else
+        {
+            StopMcpServer(interruptCommands: true);
+        }
+        UpdateAiStatus();
+    }
+
+    /// <summary>Stop AI from the status bar: cancels active agent requests, interrupts running run_command commands and revokes access by turning the setting off.</summary>
+    public void StopAiAccess()
+    {
+        if (Settings.McpServer == null)
+        {
+            Settings.McpServer = new McpServerSettings();
+        }
+        if (Settings.McpServer.Enabled)
+        {
+            Settings.McpServer.Enabled = false;
+            Settings.Save();
+        }
+        ApplyMcpSettings();
+    }
+
+    private void EnsureMcpServer()
+    {
+        if (_McpHost == null)
+        {
+            _McpHost = new McpTerminalHost(this);
+            _McpHost.ActivityChanged += OnMcpActivityChanged;
+        }
+        if (_McpServer != null && _McpServer.IsRunning)
+        {
+            return;
+        }
+        if (_McpServer != null)
+        {
+            StopMcpServer(interruptCommands: false);
+        }
+        McpPipeServer server = new McpPipeServer();
+        _McpServer = server;
+        server.StatusChanged += OnMcpStatusChanged;
+        server.Start(_McpHost);
+    }
+
+    private void StopMcpServer(bool interruptCommands)
+    {
+        McpPipeServer server = _McpServer;
+        _McpServer = null;
+        if (_McpHost != null)
+        {
+            _McpHost.RevokeAll(interruptCommands);
+        }
+        if (server != null)
+        {
+            server.StatusChanged -= OnMcpStatusChanged;
+            server.Stop();
+            server.Dispose();
+        }
+    }
+
+    private void OnMcpActivityChanged()
+    {
+        PostMcpStatusUpdate();
+    }
+
+    private void OnMcpStatusChanged()
+    {
+        PostMcpStatusUpdate();
+    }
+
+    private void PostMcpStatusUpdate()
+    {
+        if (Dispatcher == null)
+        {
+            return;
+        }
+        if (Interlocked.Exchange(ref _McpStatusUpdatePending, 1) != 0)
+        {
+            return;
+        }
+        try
+        {
+            Dispatcher.BeginInvoke((Action)(() =>
+            {
+                Interlocked.Exchange(ref _McpStatusUpdatePending, 0);
+                UpdateAiStatus();
+            }), DispatcherPriority.Normal);
+        }
+        catch (InvalidOperationException)
+        {
+            Interlocked.Exchange(ref _McpStatusUpdatePending, 0);
+        }
+    }
+
+    private void UpdateAiStatus()
+    {
+        bool enabled = Settings?.McpServer?.Enabled == true;
+        if (!enabled)
+        {
+            ToolStrip?.SetAiStatus(null, visible: false, stopVisible: false);
+            return;
+        }
+        int active = _McpHost?.ActiveOperationCount ?? 0;
+        string text;
+        if (active > 0)
+        {
+            string tools = _McpHost?.ActiveToolSummary;
+            text = "AI: working" + (string.IsNullOrEmpty(tools) ? "" : " - " + tools) + (active > 1 ? " (" + active + " active)" : "");
+        }
+        else if (_McpServer == null)
+        {
+            text = "AI: starting...";
+        }
+        else if (!string.IsNullOrEmpty(_McpServer.FaultMessage))
+        {
+            text = "AI: unavailable (" + _McpServer.FaultMessage + ")";
+        }
+        else if (_McpServer.IsRunning)
+        {
+            int connections = _McpServer.ConnectionCount;
+            text = connections <= 0 ? "AI: access enabled" : (connections == 1 ? "AI: agent connected" : "AI: " + connections + " agents connected");
+        }
+        else
+        {
+            text = "AI: unavailable";
+        }
+        ToolStrip?.SetAiStatus(text, visible: true, stopVisible: true);
     }
 
     // The terminal that opened the menu.
@@ -2699,6 +2908,13 @@ public class MainWindowController : INotifyPropertyChanged
 
     public void Dispose()
     {
+        StopMcpServer(interruptCommands: false);
+        if (_McpHost != null)
+        {
+            _McpHost.ActivityChanged -= OnMcpActivityChanged;
+            _McpHost.Dispose();
+            _McpHost = null;
+        }
         SessionWrapper[] items = AllSessions.ToArray();
         List<System.Threading.Tasks.Task> cleanups = new List<System.Threading.Tasks.Task>();
         foreach (SessionWrapper sessionWrapper in items)

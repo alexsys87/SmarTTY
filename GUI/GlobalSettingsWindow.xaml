@@ -196,6 +196,12 @@
               <ListBox Grid.Row="7" Grid.Column="1" Style="{StaticResource EnumListBox}" ItemsSource="{Binding Path=ByteOrientedLineEditing, Converter={StaticResource EnumValueFetcher}}" SelectedItem="{Binding ByteOrientedLineEditing}" />
             </Grid>
           </GroupBox>
+          <GroupBox Header="AI agent access (MCP)" Padding="5">
+            <StackPanel>
+              <CheckBox Content="Allow AI agents on this computer to inspect and control terminals (MCP server)" Margin="{StaticResource GridLabelPadding}" IsChecked="{Binding McpServer.Enabled}" ToolTip="Starts a local MCP bridge endpoint that only the current Windows user can reach (SmarTTY.exe --mcp-bridge). Every action of the agent is typed into and shown in the real terminal. Turn it off, or press Stop AI in the status bar, to disconnect agents and cancel their active requests." />
+              <TextBlock TextWrapping="Wrap" Margin="5 2 5 2" Foreground="{DynamicResource Theme.TextSecondary}" Text="Off by default. Agents see the terminals of this window and can send text, keys and guarded shell commands; the status bar shows when an agent is connected or working." />
+            </StackPanel>
+          </GroupBox>
         </StackPanel>
         </ScrollViewer>
       </TabItem>

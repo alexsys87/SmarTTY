@@ -433,6 +433,42 @@ internal sealed class TerminalRenderView : FrameworkElement
         SendText(text, kind, kind == TerminalInputKind.Paste ? "paste" : "typed");
     }
 
+    /// <summary>
+    /// Sends a key press from automation (the MCP send_key tool) through the same encoder and input path as a real key.
+    /// Returns false when the key is not one that sends a sequence (a printable key is sent as text instead).
+    /// </summary>
+    public bool SendKeyEvent(TerminalKeyEvent keyEvent)
+    {
+        if (_model == null)
+        {
+            return false;
+        }
+        SyncKeyModes();
+        TerminalKeyResult result = _keys.KeyDown(keyEvent, _keyOptions);
+        if (result.Action != TerminalKeyAction.Send)
+        {
+            return false;
+        }
+        string sequence = result.Text;
+        bool plain = !keyEvent.Shift && !keyEvent.Control && !keyEvent.Alt;
+        if (plain && (keyEvent.Key == VirtualKey.Left || keyEvent.Key == VirtualKey.Right || keyEvent.Key == VirtualKey.Delete || keyEvent.Key == VirtualKey.Back))
+        {
+            int count = _model.ByteKeyCount(keyEvent.Key);
+            if (count > 1)
+            {
+                sequence = new StringBuilder(sequence.Length * count).Insert(0, sequence, count).ToString();
+            }
+        }
+        else
+        {
+            _model.DropPrediction();
+        }
+        SendText(sequence, keyEvent.Key == VirtualKey.Back || keyEvent.Key == VirtualKey.Return ? TerminalInputKind.Typed : TerminalInputKind.KeySequence, DescribeKey(keyEvent));
+        _model.ScrollToScreen();
+        ResetBlink();
+        return true;
+    }
+
     public TerminalFrameStats Stats { get; } = new TerminalFrameStats();
 
     public TerminalColorScheme ColorScheme => _scheme;

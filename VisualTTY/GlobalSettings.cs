@@ -285,6 +285,9 @@ public class GlobalSettings : INotifyPropertyChanged
 
     public ByteOrientedLineEditingMode ByteOrientedLineEditing { get; set; }
 
+    /// <summary>Local MCP server for AI agents on this computer; off unless the user turns it on.</summary>
+    public McpServerSettings McpServer { get; set; } = new McpServerSettings();
+
     public XServerType XServer
     {
         get
@@ -575,6 +578,7 @@ public class GlobalSettings : INotifyPropertyChanged
 
     private void FixDefaults()
     {
+        McpServer ??= new McpServerSettings();
         Paste ??= new PasteSettings();
         Paste.Snippets ??= new System.Collections.Generic.List<PasteSnippet>();
         if (DefaultTextColor.Alpha == 0)

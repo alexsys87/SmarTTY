@@ -472,6 +472,53 @@ public class WpfTerminal : Border, ITerminalSurface, ISearchTarget
         _view.SendInput(text, TerminalInputKind.Typed);
     }
 
+    /// <summary>
+    /// Sends a key press to what is running in the terminal (the MCP send_key tool), through the same key encoder as a real key.
+    /// A subclass that edits a line of its own at a prompt checks its prompt first and falls back to this.
+    /// </summary>
+    internal bool SendAutomationKeyToProgram(VirtualKey key, bool shift, bool control, bool alt)
+    {
+        if (_disposed)
+        {
+            return false;
+        }
+        TerminalKeyEvent keyEvent = new TerminalKeyEvent
+        {
+            Key = key & VirtualKey.KeyCode,
+            Shift = shift,
+            Control = control,
+            Alt = alt,
+            RightAlt = false,
+            Extended = IsExtendedKey(key),
+            Kind = TerminalKeyKind.Normal
+        };
+        return _view.SendKeyEvent(keyEvent);
+    }
+
+    private static bool IsExtendedKey(VirtualKey key)
+    {
+        switch (key & VirtualKey.KeyCode)
+        {
+            case VirtualKey.Insert:
+            case VirtualKey.Delete:
+            case VirtualKey.Home:
+            case VirtualKey.End:
+            case VirtualKey.Prior:
+            case VirtualKey.Next:
+            case VirtualKey.Left:
+            case VirtualKey.Up:
+            case VirtualKey.Right:
+            case VirtualKey.Down:
+            case VirtualKey.NumLock:
+            case VirtualKey.Divide:
+            case VirtualKey.RControlKey:
+            case VirtualKey.RMenu:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     public virtual void InsertCommand(string text)
     {
         if (!string.IsNullOrEmpty(text))

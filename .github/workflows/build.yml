@@ -321,6 +321,9 @@ jobs:
       - name: Run WPF terminal keyboard checks (KeyDown and TextInput to xterm bytes, AltGr, Alt codes, dead keys, IME)
         run: dotnet run --project tests/TerminalKeyEncoderTests -c Release
 
+      - name: Run MCP server checks (JSON-RPC, framing, tools, cancellation, bridge errors, settings, named pipe)
+        run: dotnet run --project tests/McpServerTests -c Release
+
       - name: Run local link scanner checks (the addresses and paths in the text of a device terminal)
         run: dotnet run --project tests/LocalLinkScannerTests -c Release
 

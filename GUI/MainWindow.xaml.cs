@@ -444,6 +444,11 @@ public partial class MainWindow : Window, IComponentConnector, IStyleConnector
         Controller.MenuCommandHandlers.Settings();
     }
 
+    private void StopAi_Click(object sender, RoutedEventArgs e)
+    {
+        Controller.StopAiAccess();
+    }
+
     private void About_Click(object sender, RoutedEventArgs e)
     {
         Controller.MenuCommandHandlers.About();

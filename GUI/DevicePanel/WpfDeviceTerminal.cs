@@ -242,6 +242,58 @@ public partial class WpfDeviceTerminal : System.Windows.Controls.DockPanel, IDev
     /// <summary>True when the HEX control is on screen, alone or together with the text pane.</summary>
     public bool HexMode => _displayMode != DeviceTerminalSettings.CharacterDisplayMode.ASCII;
 
+    /// <summary>The text of the HEX dump (lowercase byte pairs separated by blanks), for the MCP snapshot of a device in HEX view.</summary>
+    internal string HexViewText => hexTerminalControl1.HexText;
+
+    /// <summary>
+    /// Sends text from automation (the MCP send_text tool) to a device. In text mode it goes into the input line at the prompt
+    /// (or straight to the device when a program owns the screen); in HEX view it is encoded with the connection encoding
+    /// and sent as bytes, echoed into the HEX view when the device echoes typed characters.
+    /// </summary>
+    internal bool AutomationSendText(string text, out string error)
+    {
+        error = null;
+        if (string.IsNullOrEmpty(text))
+        {
+            return true;
+        }
+        if (_connectionState != ConnectionStateEnum.Connected)
+        {
+            error = "The device connection is not open.";
+            return false;
+        }
+        if (IsLineClaimed)
+        {
+            error = "A file transfer is using the device connection.";
+            return false;
+        }
+        if (!HexMode)
+        {
+            _serialTerminalControl.InsertCommand(text);
+            return true;
+        }
+        try
+        {
+            System.Text.Encoding encoding = _textEncoding ?? System.Text.Encoding.UTF8;
+            byte[] bytes = encoding.GetBytes(text);
+            if (!SendToDevice(bytes, bytes.Length))
+            {
+                error = "The device connection is closed.";
+                return false;
+            }
+            if (_deviceTerminalSettings != null && _deviceTerminalSettings.EchoTypedCharacters)
+            {
+                hexTerminalControl1.AppendData(bytes, bytes.Length, isEcho: true);
+            }
+            return true;
+        }
+        catch (Exception exception)
+        {
+            error = exception.Message;
+            return false;
+        }
+    }
+
     private void ApplyDisplayMode(DeviceTerminalSettings.CharacterDisplayMode mode, bool raiseChangedEvent)
     {
         _displayMode = mode;

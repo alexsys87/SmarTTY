@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Mcp/McpProtocol.cs" Link="McpProtocol.cs" />
+    <Compile Include="../../Mcp/McpFraming.cs" Link="McpFraming.cs" />
+    <Compile Include="../../Mcp/McpToolCatalog.cs" Link="McpToolCatalog.cs" />
+    <Compile Include="../../Mcp/McpToolArguments.cs" Link="McpToolArguments.cs" />
+    <Compile Include="../../Mcp/McpKeyParser.cs" Link="McpKeyParser.cs" />
+    <Compile Include="../../Mcp/McpSession.cs" Link="McpSession.cs" />
+    <Compile Include="../../Mcp/McpStdioBridge.cs" Link="McpStdioBridge.cs" />
+    <Compile Include="../../Mcp/McpPipeServer.cs" Link="McpPipeServer.cs" />
+    <Compile Include="../../VisualTTY/McpServerSettings.cs" Link="McpServerSettings.cs" />
+    <Compile Include="../../TextEditing/VirtualKey.cs" Link="VirtualKey.cs" />
+  </ItemGroup>
+</Project>

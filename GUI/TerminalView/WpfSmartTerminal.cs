@@ -1218,6 +1218,201 @@ public sealed class WpfSmartTerminal : WpfTerminal, IFileListHost, IOutputLinkHo
         }
     }
 
+    /// <summary>The text typed in the command line at the prompt, or null while a command runs.</summary>
+    internal string CurrentInputText => _prompt?.Text;
+
+    /// <summary>The first document line of the prompt at a prompt, or -1 while a command runs.</summary>
+    internal int PromptStartLine => _prompt?.StartLine ?? -1;
+
+    /// <summary>Whether the last command run in this Smart Terminal ended with an error (non-zero exit code, lost connection, failed cd).</summary>
+    internal bool LastCommandFailed => _lastCommandFailed;
+
+    /// <summary>
+    /// Sends a key from automation (the MCP send_key tool). At a prompt the key acts on the command line as a real key would;
+    /// while a command runs, or for keys the prompt leaves to the program, false is returned so the caller can send the key
+    /// to the program through <see cref="WpfTerminal.SendAutomationKeyToProgram"/>.
+    /// </summary>
+    internal bool SendAutomationKey(VirtualKey key, bool shift, bool control, bool alt)
+    {
+        key &= VirtualKey.KeyCode;
+        PromptLine line = _prompt;
+        if (line == null)
+        {
+            return false;
+        }
+        if (IsModifierKey(key))
+        {
+            return true;
+        }
+        if (_historySearch != null)
+        {
+            if (HandleHistorySearchKey(key, control, alt))
+            {
+                return true;
+            }
+            if (!IsEditingKey(key, control, alt))
+            {
+                return false;
+            }
+            EndHistorySearch(accept: true);
+            line = _prompt;
+            if (line == null)
+            {
+                return true;
+            }
+        }
+        if (key == VirtualKey.Escape)
+        {
+            bool listOpen = (_popup != null && _popup.IsOpen) || (_completion != null && _completion.IsOpen);
+            CloseCompletion();
+            if (!listOpen)
+            {
+                DismissHistorySuggestion();
+            }
+            return true;
+        }
+        if (control && !alt)
+        {
+            switch (key)
+            {
+                case VirtualKey.L:
+                    {
+                        string text = line.Text;
+                        ClearScreen();
+                        _prompt?.SetText(text);
+                        return true;
+                    }
+                case VirtualKey.C when !shift:
+                    if (Model.HasSelection)
+                    {
+                        CopySelection();
+                    }
+                    else
+                    {
+                        CloseCompletion();
+                        line.SetText("");
+                    }
+                    return true;
+                case VirtualKey.X when !shift:
+                    if (line.HasSelection)
+                    {
+                        PrepareInputForEditing();
+                        line.DeleteSelection();
+                    }
+                    return true;
+                case VirtualKey.V when !shift:
+                    return true;
+                case VirtualKey.A:
+                    line.SelectAll();
+                    UpdateGhostText();
+                    return true;
+                case VirtualKey.D:
+                    if (string.IsNullOrEmpty(line.Text) && EndOfInputRequested != null)
+                    {
+                        RequestEndOfInput();
+                    }
+                    return true;
+                case VirtualKey.U:
+                    DeleteInput(toStart: true);
+                    return true;
+                case VirtualKey.K:
+                    DeleteInput(toStart: false);
+                    return true;
+                case VirtualKey.R:
+                    if (shift)
+                    {
+                        ShowHistoryPopup();
+                    }
+                    else
+                    {
+                        StartHistorySearch();
+                    }
+                    return true;
+                case VirtualKey.Space:
+                    if (CompletionTriggers().CtrlSpace)
+                    {
+                        ShowCompletions();
+                    }
+                    return true;
+            }
+            return false;
+        }
+        if (alt)
+        {
+            return false;
+        }
+        switch (key)
+        {
+            case VirtualKey.Up:
+            case VirtualKey.Down:
+                if (!shift && !control)
+                {
+                    NavigateHistory(key == VirtualKey.Up, CompletionTriggers().HistoryPrefixSearch);
+                    return true;
+                }
+                return false;
+            case VirtualKey.Left:
+            case VirtualKey.Right:
+                line.MoveCaret(line.StepIndex(key == VirtualKey.Right, control), shift);
+                UpdateGhostText();
+                return true;
+            case VirtualKey.Home:
+                line.MoveCaret(0, shift);
+                return true;
+            case VirtualKey.End:
+                line.MoveCaret(line.Text.Length, shift);
+                return true;
+            case VirtualKey.Back:
+                PrepareInputForEditing();
+                line.DeleteBackward(control);
+                return true;
+            case VirtualKey.Delete:
+                if (shift)
+                {
+                    if (line.HasSelection)
+                    {
+                        line.DeleteSelection();
+                    }
+                }
+                else
+                {
+                    PrepareInputForEditing();
+                    line.DeleteForward(control);
+                }
+                return true;
+            case VirtualKey.Return:
+                SubmitInput();
+                return true;
+            case VirtualKey.Tab:
+                if (!control)
+                {
+                    CompletionSession activeCompletion = _completion;
+                    if (activeCompletion == null || !activeCompletion.IsOpen)
+                    {
+                        ShowCompletions(CompletionTrigger.Tab);
+                    }
+                    else
+                    {
+                        activeCompletion.ApplyOnTab();
+                    }
+                }
+                return true;
+            case VirtualKey.PageUp:
+            case VirtualKey.PageDown:
+                if (!shift)
+                {
+                    Model.TopLine += key == VirtualKey.PageUp ? -Model.Rows : Model.Rows;
+                }
+                return true;
+        }
+        if (key >= VirtualKey.F1 && key <= VirtualKey.F24)
+        {
+            // Nothing runs to get them at the prompt (as in OnTerminalKey).
+            return true;
+        }
+        return false;
+    }
+
     private void NavigateHistory(bool older, bool byPrefix)
     {
         PromptLine line = _prompt;

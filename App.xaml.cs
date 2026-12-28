@@ -7,6 +7,7 @@ using SmarTTY.GUI.Styles;
 using VisualTTY;
 using VisualTTY.Backend;
 using SmarTTY.Ssh;
+using SmarTTY.Mcp;
 
 namespace SmarTTY;
 
@@ -14,6 +15,14 @@ public partial class App : Application
 {
     protected override void OnStartup(StartupEventArgs e)
     {
+        // The MCP stdio bridge is a headless mode of this same executable: it talks to the running GUI over its named pipe and must
+        // never create a WPF window, a launcher or an MCP server of its own.
+        if (e.Args.Any((string argument) => string.Equals(argument, "--mcp-bridge", StringComparison.OrdinalIgnoreCase)))
+        {
+            RunMcpBridge();
+            return;
+        }
+
         // Legacy code pages (cp866, koi8-r, windows-1251) are not built into .NET; the terminal encodings need them from the start.
         System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
         base.OnStartup(e);
@@ -67,6 +76,27 @@ public partial class App : Application
             SudoConfirmationWindow.Show(WindowOwnership.ActiveWindow(), channel, promptText);
 
         ShowLauncher(e.Args.FirstOrDefault());
+    }
+
+    private static void RunMcpBridge()
+    {
+        int exitCode = 1;
+        try
+        {
+            exitCode = McpStdioBridge.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
+        }
+        catch (Exception exception)
+        {
+            try
+            {
+                Console.Error.WriteLine("SmarTTY MCP bridge: " + exception.Message);
+            }
+            catch
+            {
+            }
+        }
+        Environment.ExitCode = exitCode;
+        Application.Current?.Shutdown(exitCode);
     }
 
     /// <summary>
